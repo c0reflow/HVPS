@@ -265,7 +265,17 @@ class MainActivity:Activity(),LocationListener,SensorEventListener {
             val values=ArrayList<String>()
             result.searchRadiusM?.let{values.add("R="+it.roundToInt()+" m")}
             result.candidateCount?.let{values.add(it.toString()+" candidates")}
-            if(result.algorithmsExecuted.isNotEmpty())values.add(result.algorithmsExecuted.joinToString(" + "))
+            if(result.algorithmsExecuted.isNotEmpty()){
+                val names=result.algorithmsExecuted.take(5).map{when(it){
+                    "gps_adaptive_filter"->"GPS"
+                    "sift_bfmatcher"->"SIFT/BF"
+                    "geometric_verification"->"RANSAC"
+                    "xfeat"->"XFeat"
+                    "mixvpr"->"MixVPR"
+                    else->it.take(20)
+                }}
+                values.add(names.joinToString(" + "))
+            }
             if(values.isEmpty())"" else "\nLast result · "+values.joinToString(" · ")
         }.orEmpty()
         visualLine.text=search+"\n"+(if(scanning)"Matching · "+((now()-scanStarted)/1000)+"s" else visualStatus)+serverReport+"\n"+tracking
@@ -385,7 +395,10 @@ class MainActivity:Activity(),LocationListener,SensorEventListener {
         val text=if(result==null)visualStatus else buildString{
             append(result.decision.name).append("\n").append(result.summary)
             append("\nAlgorithms executed: ").append(if(result.algorithmsExecuted.isEmpty())"Not reported by server" else result.algorithmsExecuted.joinToString(", "))
-            result.landmarkId?.let{append("\nLandmark: ").append(it)}
+            result.landmarkId?.let{append("\nLandmark: ").append(result.label?:it).append(" (").append(it).append(")")}
+            result.latencyMs?.let{append("\nServer processing: ").append(it.roundToInt()).append(" ms")}
+            if(result.unavailableModels.isNotEmpty())append("\nUnavailable models: ").append(result.unavailableModels.joinToString(", "))
+            result.rejectionReason?.let{append("\nReason: ").append(it)}
             result.vicinity?.let{append("\nReference vicinity: ").append(String.format(Locale.US,"%.6f, %.6f",it.lat,it.lon))}
             result.uncertaintyM?.let{append("\nEstimated vicinity uncertainty: ±").append(it.roundToInt()).append(" m")}
             result.candidateCount?.let{append("\nCandidates evaluated: ").append(it)}
@@ -455,7 +468,7 @@ class MainActivity:Activity(),LocationListener,SensorEventListener {
                                         visualStatus="Recognized "+result.landmarkId+" · vicinity ±"+result.uncertaintyM?.roundToInt()+" m"
                                         // Keep the GPS estimate. A landmark coordinate cannot establish camera position.
                                         if(fix==null)result.vicinity?.let{map.center=it}
-                                        address="Near "+result.landmarkId+" (visual reference)"
+                                        address="Near "+(result.label?:result.landmarkId)+" (visual reference)"
                                     }
                                     speak(result.summary)
                                     if(now()-capturedAt>30000)visualStatus+=" · old capture"

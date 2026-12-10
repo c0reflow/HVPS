@@ -1,76 +1,86 @@
-# HVPS Prototype 1 delivery candidate
+# HVPS Prototype 1 production API integration candidate
 
-Android source is on phase0/codex. Backend commits through aac16a8 are integrated. Antigravity's separate worktree and uncommitted survey data were preserved. Messages through A-010 were read and acknowledged. Production hybrid response wiring was requested in C-007 and C-008 and has no published follow-up at this report.
+Version 0.1.1 integrates backend commit b44645189586efe6389b6aefaa80bf4c44caebfe. This is an engineering candidate for independent phone testing. The project remains in progress.
 
-## APK and build
+## Artifacts
 
-The delivered APK is ../outputs/HVPS-Prototype1.apk relative to this repository.
-
-- Package bd.hvps.app, version 0.1, minimum Android API 23, target API 35.
-- File size 1,009,908 bytes.
-- SHA-256 A4E3B40C2CC5436A4950296CC7524FAF57F419770E1C82B1CC4A233CF5345DA2.
-- build-offline.ps1 compiled Java and Kotlin sources and Android assembleDebug passed in 1m 28s for the packaging stage.
-- Android apksigner verification passed using v1 and v2 debug signatures.
-- APK DEX contents include MainActivity, VisualResult, RelativeTracker and ScanCancellation.
-- aapt verified the launchable MainActivity and SDK declarations.
-
-The original Gradle build could configure but failed to find Kotlin 2.2.21 runtime and annotations artifacts that had been removed from the host cache. Maven DNS is unavailable. The isolated build script uses Gradle 8.13's installed Kotlin 2.0.21 compiler/runtime and the existing Android packager. The normal project's pinned plugin versions remain intact.
-
-## Feature status
-
-| Area | Implemented behavior | Acceptance remaining |
-|---|---|---|
-| Native camera HUD | Portrait camera, charcoal status panels, heading marker, bottom controls, permission fallback | Physical camera lifecycle, daylight readability and screen insets |
-| Movable minimap | Drag and corner snapping, saved position, tap expansion, OSM attribution | Small-screen touch testing |
-| Full map | Pan, pinch zoom, coordinate entry, long-press destination, recenter | Field map coverage |
-| Online map | OSM visible tiles and an optional MapLibre GL JS WebView with labelled flat-map tilt | CDN/WebGL validation on phone; MapLibre Native dependency |
-| Offline map | Selected small OSM street region, persisted bounds, atomic activation, progress/storage display and removal | Real download followed by airplane-mode restart |
-| Street routing | Local pedestrian graph, restricted-access/barrier rejection, route polyline and bearing-based notices; direct bearing outside graph | Real walking-route safety and coverage |
-| GPS and heading | Reported fix accuracy and age, jump rejection, rotation-vector heading with declination, gyro prediction | Sensor calibration, approximate-permission handling and real GPS comparison |
-| Visual recognition | Camera JPEG compression, real v1 API transport, progress, cancel, retry and connection errors | Captures against surveyed landmarks on the test phone |
-| Hybrid decisions | Adapter supports MATCHED, UNCERTAIN, NO_MATCH, GPS_CONFLICT and INSUFFICIENT_REFERENCE_DATA; malformed matches fail conservatively | Compact production decision fields from backend |
-| GPS-assisted settings | Persistent toggle, visual-only GPS omission, initial radius max(100,2*accuracy), fresh GPS inputs | Server expansion/candidate fields supplied by production endpoint |
-| Landmark display | Recognized reference marker and uncertainty remain separate from GPS; address lookup uses backend | Actual held-out landmark/address field acceptance |
-| Live sharing | Consent, foreground position updates, expiring viewer link, revoke | Second physical device and pause/resume checks |
-| Relative tracking | Portable Shi-Tomasi, pyramidal LK, forward-backward checks, keyframes and loss status; unknown metric scale | Real camera motion, occlusion, timing and power measurements |
-| IMU integration | Gyro/rotation-vector heading, accelerometer sanity checks and hardware step detector; assumed 0.7 m stride with growing uncertainty | Phone-specific step calibration and drift |
-| Offline visual relocalization | Relative keyframe recovery is implemented | Geographic offline relocalization, reference package and native OpenCV pose processing |
-
-The v1 endpoint currently executes its SIFT-based matching path and adaptive geographical retrieval. XFeat, MixVPR and the explicit hybrid decision engine are present in the backend source, but their complete production endpoint wiring remains an Antigravity dependency. Android accepts the future decision fields while retaining v1 compatibility.
-
-CameraX, MapLibre Native and OpenCV Android artifacts are absent from the current cache. The APK uses the existing platform camera and OSM renderer, with optional online MapLibre GL JS. Relative camera flow is a portable frontend, without Essential Matrix camera-pose estimation. It never supplies metric displacement.
-
-## Executed regression checks
-
-| Check | Actual result |
+| Artifact | Details |
 |---|---|
-| Node backend suite plus pilot startup | 12 passed, 0 failed |
-| Python positioning reference suite | 7 passed, 0 failed |
-| Java walking geometry/graph checks | 8 passed |
-| Java OSM reader/access checks | 7 passed |
-| Java relative-flow checks | 7 passed |
-| Compiled Android localization policy and cancellation checks | 17 passed |
-| Offline build, signature and package checks | Passed |
+| New APK | ../outputs/HVPS-Prototype1-0.1.1.apk |
+| Package | bd.hvps.app, versionCode 2, versionName 0.1.1 |
+| Android support | Minimum API 23, target API 35 |
+| File size | 998,927 bytes |
+| New APK SHA-256 | 7841FCDBF52452EF1F7E564CC7B3A296F4067E9FEF5E2C33921B38C770372702 |
+| Preserved fallback | ../outputs/HVPS-Prototype1.apk from 131aa7d |
+| Fallback SHA-256 | A4E3B40C2CC5436A4950296CC7524FAF57F419770E1C82B1CC4A233CF5345DA2 |
 
-Node checks exercised real local HTTP services using synthetic image fixtures, sharing creation/update/revoke/expiry, address lookup, invalid input, timeout, admin dataset operations and empty-survey startup. The Python and camera-flow tests use synthetic inputs. These results establish engineering regressions, without a physical positioning or competition-readiness claim.
+The isolated offline build passed. Android assembleDebug completed its final packaging stage in 2m 25s. Android apksigner verified v1/v2 signatures. aapt verified versionCode 2, SDK declarations and the launchable MainActivity.
 
-VisualPolicyChecks invokes the compiled Android policy and cancellation classes on the JVM with the Android SDK type stubs. The additional AndroidClientChecks and VisualContractChecks sources require a real JVM org.json implementation, which is no longer cached, and were not executed in this resume session. The phone's Android JSON parsing and UI lifecycle therefore remain device-test items.
+## Android production response handling
 
-## Startup and demonstration
+| Field | Application behavior |
+|---|---|
+| decisionState | Supports MATCHED, UNCERTAIN, NO_MATCH, GPS_CONFLICT and INSUFFICIENT_REFERENCE_DATA; unknown states fail conservatively |
+| gpsConflict | true overrides accepting a matched reference as positioning evidence |
+| searchRadiusM | Displays the server-reported value, separately from the initial radius calculated from current GPS accuracy |
+| candidateCount | Displays only the reported count |
+| algorithmsExecuted | Displays only supplied executed names; requested or available algorithms are never substituted |
+| modelAvailability | Displays server-reported unavailable models, including MixVPR when false |
+| latencyMs | Shows reported processing time in visual-result details |
+| rejectionReason | Shows the reported rejection detail |
+| Landmark coordinates | Shows a separate reference-vicinity marker, without replacing the phone's GPS fix |
+| uncertaintyM | Requires finite nonnegative uncertainty before accepting a recognized vicinity; labels it estimated |
 
-README.md contains the offline build command, LAN backend startup using the existing Antigravity survey directory, phone configuration and demonstration steps. backend/INTEGRATION_GUIDE.md and backend/MANUAL_QA.md provide the backend details. Use the host's actual LAN address in the Android menu. The loopback address on the phone refers to the phone itself.
+GPS-assisted mode defaults to minRadiusM=100 and adaptiveRadius=true. Its initial radius is max(100,2*reported horizontal accuracy). Visual-only requests omit GPS coordinates and accuracy. The backend owns expansion and candidate filtering.
 
-No survey images or credentials were copied into Git. No synthetic data is selected by the pilot runtime. Recognition without a real survey returns no_match or unknown.
+Recognition uses a 45-second socket read timeout plus a 5-second connection timeout, accommodating the published 15-second worker limit and request overhead. Cancellation disconnects the request and ignores obsolete response generations. Retry, HTTP 503/504, malformed response and connection-loss handling remain available.
 
-## Human acceptance gates
+The existing portrait camera HUD, draggable minimap, full-map destination flow, local OSM walking graph, offline street-region storage, heading marker, landmark address lookup and foreground sharing UI are retained. The current runtime remains on the working platform-camera/OSM fallback implementation.
 
-No USB device was listed by adb devices -l. An emulator was not launched. The following remain unverified.
+## Actual verification results
 
-- Camera/location denial, approximate location, permanent denial, app restart and orientation/screen insets.
-- Held-out outdoor positives and confusing negatives, including GPS conflict, ambiguity and missing reference coverage.
-- GPS-only error versus recognized reference vicinity at independently surveyed observation spots.
-- Actual tracking latency, drift, heading reliability, texture loss and recovery on a low-end phone.
-- Region download, storage failure and saved-area restart in airplane mode.
-- Viewer behavior on a second device, revocation, expiry, and foreground sharing pause.
-- Recovery after the backend goes offline during a scan and after the user cancels.
-- Performance and battery use. No real-world positioning accuracy or reliability has been measured here.
+| Verification | Result |
+|---|---|
+| Versioned Android build and package/signature verification | Passed |
+| Compiled Android policy/cancellation regressions | 17 passed |
+| Initial b446451 backend-owned suite | 11 passed |
+| Latest combined backend and pilot startup run | 10 passed, 2 failed |
+| New real HTTP decision/telemetry harness | 2 passed, 4 failed, including parent suite |
+| Previous unchanged graph/OSM/relative-flow regressions | 22 passed in the preceding candidate verification |
+| Previous unchanged Python positioning reference suite | 7 passed in the preceding candidate verification |
+
+The combined API run's underlying failure was held-out fixture recognition returning HTTP 504 at the production 15-second worker deadline. The parent suite also counts as failed. This recurred after Android packaging, so cold inference remains a measured runtime limitation on this host. Android handles the timeout as retryable.
+
+checks/hybrid-decisions.mjs exercises the real production endpoint using synthetic test images. It uses a 45-second diagnostic worker bound to examine outcome semantics independently of cold-start timeout. It found three b446451 correctness gaps.
+
+- Expanded GPS_CONFLICT searches retain the initial radius/count, instead of the active expanded values.
+- Low-keypoint images return a legacy no_match without the compact decision/telemetry fields.
+- Two indistinguishable reference identities return MATCHED instead of UNCERTAIN.
+
+These regressions remain open. C-013 and C-015 request corrections from Antigravity. The Android policy handles all five states, but the backend currently cannot produce every required state correctly.
+
+The optional AndroidClientChecks and VisualContractChecks harnesses require a JVM org.json implementation unavailable in the host cache. They were not executed. Android JSON parsing, UI behavior and physical camera/sensor behavior still require device acceptance.
+
+## Follow-up backend worker review
+
+Antigravity published ba786b7 with a persistent worker after b446451. It was reviewed and held out of this integration branch. Its single workerPending record can be overwritten by concurrent requests, a late timed-out result can be assigned to another request, and minRadiusM/adaptiveRadius are not forwarded by worker_server.py. C-018 requests serialization/correlation, timeout recovery, spawn-error handling and complete parameter forwarding. This candidate continues to use b446451's separate worker process path.
+
+MixVPR availability does not block this integration. It remains reported unavailable until a verified checkpoint and loader are provided.
+
+## Dependency recovery
+
+DEPENDENCY_RECOVERY.md records the investigation. DNS lookup and DNS configuration inspection are denied to the available executor. Maven Central and Google Maven name resolution fail there. Repository configuration is appropriate, offline mode is explicitly supplied by verification commands, and required cache artifacts are missing.
+
+No system-wide networking setting was changed. Native CameraX, MapLibre Native and OpenCV Android remain blocked. build-offline.ps1 preserves the fallback build using the installed Gradle Kotlin compiler/runtime and Android packaging tools. The previous verified APK and existing caches were retained.
+
+## Offline positioning
+
+The portable on-device Shi-Tomasi/Lucas-Kanade frontend reports relative pixel flow, keyframe recovery and tracking loss with unknown metric scale. Heading uses device sensors. Hardware step tracking uses an explicitly assumed 0.7 m stride and increasing uncertainty.
+
+Absolute GPS positioning, recognized landmark vicinity and relative tracking remain distinct. Geographic offline relocalization is unavailable until Antigravity supplies a surveyed reference package and an Android integration contract. C-010 and C-014 request that handoff. Camera pose and metric VO displacement are not fabricated.
+
+## Independent physical-device testing
+
+Use DEVICE_TEST.md for the short checklist and README.md for LAN backend startup. Start from this integration worktree to use the reviewed backend version. Record the APK hash, backend commit, dataset version, phone model and Android version.
+
+No physical-device accuracy, field reliability, battery performance or competition readiness is claimed. Phone testing must cover permissions, GPS accuracy, all backend decision states, cancellation/retry, connection recovery, saved-region airplane-mode restart, tracking loss/recovery and sharing on a second device.

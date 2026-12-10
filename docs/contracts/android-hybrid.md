@@ -1,6 +1,6 @@
 # Android integration contract, Prototype 1
 
-The v1 localization endpoint remains POST /v1/localize. Android accepts both legacy responses and the five hybrid decision states. Backend production wiring is owned by Antigravity. Read backend/INTEGRATION_GUIDE.md and FINAL_HVPS_ARCHITECTURE.md alongside this document.
+The v1 localization endpoint remains POST /v1/localize. Android accepts both legacy responses and the five hybrid decision states. Backend production wiring is owned by Antigravity. Commit b446451 now provides compact production telemetry. Read backend/INTEGRATION_GUIDE.md and FINAL_HVPS_ARCHITECTURE.md alongside this document.
 
 ## Requests
 
@@ -22,11 +22,17 @@ Legacy status=ok plus source=visual_vicinity, landmarkId, valid WGS84 coordinate
 
 Unknown decision states fail conservatively. Optional candidateCount and searchRadiusM are shown only when supplied. The adapter also accepts legacy diagnostics.calculatedRadiusM and diagnostics.decisionState. A local sanity check flags a legacy matched reference outside the initial GPS radius plus the returned uncertainty as a conflict.
 
+Production top-level telemetry includes gpsConflict, algorithmsExecuted (string array), modelAvailability, latencyMs and rejectionReason. Android displays executed names only from algorithmsExecuted, model absence separately, and server latency/rejection details. gpsConflict=true always suppresses accepting a matched reference as position evidence.
+
 Reference coordinates are not precise camera coordinates. Android does not replace the GPS fix with landmark coordinates. On a phone without GPS the recognized landmark marker can be shown, while geographic camera positioning remains unavailable.
 
 ## Cancellation and failure
 
-The phone disconnects cancelled requests and ignores responses from obsolete scan generations, paused activities and older captures. Server work may finish within its own bounded deadline after a client disconnect. HTTP 503, HTTP 504, malformed responses and network failure remain visible and retryable. Android permits up to 45 seconds for recognition transport.
+The phone disconnects cancelled requests and ignores responses from obsolete scan generations, paused activities and older captures. Server work may finish within its own bounded deadline after a client disconnect. HTTP 503, HTTP 504, malformed responses and network failure remain visible and retryable. Android permits a 45-second socket read timeout for recognition plus a 5-second connection timeout, covering the backend's 15-second worker cap and processing overhead. This is a per-operation transport bound, rather than a whole-request stopwatch.
+
+## Production verification gaps
+
+The real endpoint regression in checks/hybrid-decisions.mjs currently reproduces three b446451 issues. Expanded searches retain initial radius/count telemetry, low-keypoint images omit compact outcome fields, and indistinguishable landmark IDs return MATCHED instead of UNCERTAIN. C-013/C-015 request backend corrections. Android still handles all five states conservatively. These failures must remain visible in release reporting until retested against a corrected backend.
 
 ## Offline camera and sensor bridge
 

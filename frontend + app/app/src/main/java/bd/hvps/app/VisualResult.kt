@@ -16,7 +16,11 @@ data class VisualResult(
     val candidateCount: Int?,
     val searchRadiusM: Double?,
     val summary: String,
-    val algorithmsExecuted: List<String> = emptyList()
+    val algorithmsExecuted: List<String> = emptyList(),
+    val unavailableModels: List<String> = emptyList(),
+    val rejectionReason: String? = null,
+    val latencyMs: Double? = null,
+    val label: String? = null
 ) {
     companion object {
         @JvmStatic fun radius(accuracyM: Double?): Double =
@@ -72,7 +76,7 @@ data class VisualResult(
                     else diagnostics?.optDouble(key, Double.NaN) ?: Double.NaN
                 return n.takeIf { it.isFinite() && it >= 0 }
             }
-            val raw = json.optString("decisionState").ifBlank {
+            val raw = if (json.optBoolean("gpsConflict", false)) "GPS_CONFLICT" else json.optString("decisionState").ifBlank {
                 json.optJSONObject("diagnostics")?.optString("decisionState").orEmpty()
             }
             return fromFields(
@@ -80,7 +84,16 @@ data class VisualResult(
                 json.optDouble("lat", Double.NaN), json.optDouble("lon", Double.NaN), number("uncertaintyM"),
                 number("candidateCount")?.toInt(),
                 number("searchRadiusM") ?: number("radiusM") ?: number("calculatedRadiusM")
-            ).copy(algorithmsExecuted = executedAlgorithms(json))
+            ).copy(
+                algorithmsExecuted = executedAlgorithms(json),
+                unavailableModels = listOf("sift", "xfeat", "mixvpr").filter {
+                    val availability = json.optJSONObject("modelAvailability")
+                    availability?.has(it) == true && !availability.isNull(it) && !availability.optBoolean(it, false)
+                },
+                rejectionReason = json.optString("rejectionReason").takeIf { it.isNotBlank() }?.take(160),
+                latencyMs = number("latencyMs"),
+                label = json.optString("label").takeIf { it.isNotBlank() }?.take(160)
+            )
         }
     }
 }
