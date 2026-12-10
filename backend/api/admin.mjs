@@ -326,11 +326,26 @@ export function createAdminHandler({
 
   return async function handleAdmin(req, res, url) {
     const pathname = url.pathname;
-    if (!pathname.startsWith("/admin") && pathname !== "/qa" && pathname !== "/qa/compare") return false;
+    if (!pathname.startsWith("/admin") && pathname !== "/qa" && pathname !== "/qa/compare" && pathname !== "/demo") return false;
 
     if (!isAdminAuthorized(req, adminToken)) {
       res.writeHead(403);
       res.end("Forbidden: local admin access only");
+      return true;
+    }
+
+    if (req.method === "GET" && pathname === "/demo") {
+      const lms = getLandmarks();
+      const html = `<!doctype html><html><head><meta charset="utf-8"><title>HVPS Demo Dashboard</title>
+      <style>body{font-family:system-ui,sans-serif;max-width:860px;margin:1.5rem auto;padding:0 1rem;}
+      .card{border:1px solid #ddd;border-radius:8px;padding:1rem;margin-bottom:1rem;background:#fafafa;}</style></head>
+      <body><h2>HVPS Competition Demo Dashboard</h2>
+      <div class="card"><strong>Reference Landmarks Loaded:</strong> ${lms.length} |
+      <a href="/admin">Dataset Admin</a> | <a href="/qa">Manual QA &amp; 4-Method Benchmark</a></div>
+      <div class="card"><h3>Registered Landmarks</h3><ul>${lms.map((l) => `<li><strong>${l.id}</strong> — ${l.label} (${l.lat}, ${l.lon}, ±${l.uncertaintyM}m, refs: ${(l.referenceImages || []).length})</li>`).join("") || "<li>No landmarks uploaded yet.</li>"}</ul></div>
+      </body></html>`;
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Content-Length": Buffer.byteLength(html) });
+      res.end(html);
       return true;
     }
 
