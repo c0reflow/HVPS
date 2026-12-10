@@ -109,7 +109,9 @@ class PilotApi(input: String) {
         fix: Point?,
         accuracy: Double?,
         gpsAssisted: Boolean = true,
-        cancellation: ScanCancellation = ScanCancellation()
+        cancellation: ScanCancellation = ScanCancellation(),
+        minRadiusM: Double = 100.0,
+        adaptiveRadius: Boolean = true
     ): JSONObject {
         require(image.isNotEmpty() && image.size <= 2_000_000) { "Image exceeds capture limit" }
         val id = UUID.randomUUID().toString()
@@ -121,8 +123,8 @@ class PilotApi(input: String) {
         }
         field("requestId", id)
         field("gpsFilter", gpsAssisted.toString())
-        field("minRadiusM", "100")
-        field("adaptiveRadius", "true")
+        field("minRadiusM", minRadiusM.toInt().coerceAtLeast(10).toString())
+        field("adaptiveRadius", adaptiveRadius.toString())
         field("mode", "hybrid")
         if (gpsAssisted && fix != null) {
             field("lat", fix.lat.toString())

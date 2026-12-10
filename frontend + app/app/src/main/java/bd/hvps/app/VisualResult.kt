@@ -24,7 +24,8 @@ data class VisualResult(
     val isFixture: Boolean = false,
     val possibleLabel: String? = null,
     val evidenceStrength: String? = null,
-    val positionVerified: Boolean = false
+    val positionVerified: Boolean = false,
+    val rankingScore: Double? = null
 ) {
     companion object {
         @JvmStatic fun radius(accuracyM: Double?): Double =
@@ -100,7 +101,9 @@ data class VisualResult(
                 isFixture = json.optBoolean("isFixture", false),
                 possibleLabel = json.optJSONObject("possibleLandmark")?.optString("label")?.takeIf { it.isNotBlank() }?.take(80),
                 evidenceStrength = json.optJSONObject("possibleLandmark")?.optString("evidenceStrength")?.takeIf { it.isNotBlank() },
-                positionVerified = json.optBoolean("positionVerified", raw == "MATCHED")
+                positionVerified = json.optBoolean("positionVerified", raw == "MATCHED"),
+                rankingScore = json.optJSONObject("possibleLandmark")?.optDouble("rankingScore")?.takeIf { it.isFinite() }
+                    ?: number("confidence")
             )
         }
     }

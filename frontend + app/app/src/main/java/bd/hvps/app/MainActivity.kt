@@ -66,6 +66,10 @@ class MainActivity:Activity(),LocationListener,SensorEventListener {
     private var address="";private var scanning=false;private var loading=false
     @Volatile private var share:JSONObject?=null;private var sending=false;private var lastSent=0L;private var creating=false
     private var gpsAssisted=true
+    private var searchRadiusM=100.0
+    private var adaptiveRadius=true
+    private var altRoutes:List<List<Point>> = emptyList()
+    private var altRouteIndex=0
     private var visual:VisualResult?=null
     private var visualStatus="Ready to scan"
     private var recognitionNeedsRetry=false
@@ -113,6 +117,8 @@ class MainActivity:Activity(),LocationListener,SensorEventListener {
         prefs.getString("share",null)?.let{runCatching{share=JSONObject(it)}}
         lowPower=prefs.getBoolean("lowPower",false)
         gpsAssisted=prefs.getBoolean("gpsAssisted",true)
+        searchRadiusM=prefs.getFloat("searchRadiusM",100f).toDouble()
+        adaptiveRadius=prefs.getBoolean("adaptiveRadius",true)
         val savedLat=prefs.getString("regionLat",null)?.toDoubleOrNull()
         val savedLon=prefs.getString("regionLon",null)?.toDoubleOrNull()
         if(savedLat!=null && savedLon!=null)map.center=Point(savedLat,savedLon)
@@ -442,7 +448,12 @@ class MainActivity:Activity(),LocationListener,SensorEventListener {
             }
             if(values.isEmpty())"" else " · "+values.joinToString(" · ")
         }.orEmpty()
-        val plrNote=visual?.possibleLabel?.let{" · Possible: $it (${visual?.evidenceStrength?:"weak"}, ${if(visual?.positionVerified==true)"Verified" else "Unverified"})"}.orEmpty()
+        val locLabel=visual?.label?:visual?.possibleLabel
+        val plrNote=locLabel?.let{
+            val pct=visual?.rankingScore?.let{" · ${(it*100).roundToInt()}%"}.orEmpty()
+            val ver=if(visual?.positionVerified==true)"Verified" else "Estimated"
+            " · Your Current Location: $it$pct ($ver)"
+        }.orEmpty()
         visualLine.text=if(loading)"Saving offline streets · "+downloadBytes/1024+" KB" else
             (if(scanning)"Matching · "+((now()-scanStarted)/1000)+"s" else visualStatus)+plrNote+serverReport
         visualLine.visibility=if(full && !loading && !scanning)View.GONE else View.VISIBLE
@@ -497,7 +508,7 @@ class MainActivity:Activity(),LocationListener,SensorEventListener {
             DebugLog.add("ROUTE","Offline graph unavailable/disconnected; requesting OSRM pedestrian route")
             dataWorker.execute{
                 try{
-                    val url="https://router.project-osrm.org/route/v1/foot/${q.lon},${q.lat};${d.lon},${d.lat}?overview=full&geometries=geojson"
+                    val url="https://router.project-osrm.org/route/v1/foot/${q.lon},${q.lat};${d.lon},${d.lat}?alternatives=true&overview=full&geometries=geojson"
                     val conn=java.net.URL(url).openConnection() as java.net.HttpURLConnection
                     conn.setRequestProperty("User-Agent","HVPS-Pilot/0.1 (bd.hvps.app; Android)")
                     conn.connectTimeout=5000;conn.readTimeout=6000
@@ -505,20 +516,27 @@ class MainActivity:Activity(),LocationListener,SensorEventListener {
                     val body=conn.inputStream.bufferedReader().readText()
                     conn.disconnect()
                     val json=JSONObject(body)
-                    val coords=json.getJSONArray("routes").getJSONObject(0).getJSONObject("geometry").getJSONArray("coordinates")
-                    val pts=ArrayList<Point>(coords.length())
-                    for(i in 0 until coords.length()){
-                        val c=coords.getJSONArray(i)
-                        pts.add(Point(c.getDouble(1),c.getDouble(0)))
+                    val routesArr=json.getJSONArray("routes")
+                    val parsedAlts=ArrayList<List<Point>>()
+                    for(rIdx in 0 until routesArr.length()){
+                        val coords=routesArr.getJSONObject(rIdx).getJSONObject("geometry").getJSONArray("coordinates")
+                        val pts=ArrayList<Point>(coords.length())
+                        for(i in 0 until coords.length()){
+                            val c=coords.getJSONArray(i)
+                            pts.add(Point(c.getDouble(1),c.getDouble(0)))
+                        }
+                        if(pts.isNotEmpty())parsedAlts.add(pts)
                     }
                     runOnUiThread{
-                        if(!isDestroyed && destination==d && pts.isNotEmpty()){
-                            route=pts
+                        if(!isDestroyed && destination==d && parsedAlts.isNotEmpty()){
+                            altRoutes=parsedAlts
+                            altRouteIndex=0
+                            route=parsedAlts[0]
                             next=Guidance.advance(q,route,0,accuracy)
                             map.route=route
                             map.invalidate()
                             render()
-                            DebugLog.add("ROUTE","OSRM pedestrian route: ${pts.size} pts (HTTP $code)")
+                            DebugLog.add("ROUTE","OSRM pedestrian routes: ${parsedAlts.size} alt(s), primary=${route.size} pts (HTTP $code)")
                         }
                     }
                 }catch(e:Exception){
@@ -557,7 +575,10 @@ class MainActivity:Activity(),LocationListener,SensorEventListener {
             "Preload area around map center" to {preload()},
             "Manage offline region" to {offlineRegion()},
             "Set destination by coordinates" to {input("Destination","Latitude, longitude",""){s->val v=s.split(',');require(v.size==2);select(Point(v[0].trim().toDouble(),v[1].trim().toDouble()))}},
+            "Search map / landmarks" to {searchMap()},
+            "Switch alternative route" to {switchRoute()},
             "Clear destination" to {clearDestination()},
+            "Error Distance / Search Radius" to {errorDistanceSettings()},
             "Look up landmark address" to {lookup()},
             "Localization settings" to {localizationSettings()},
             "Last visual result" to {visualDetails()},
@@ -643,6 +664,64 @@ class MainActivity:Activity(),LocationListener,SensorEventListener {
             }
             .setNegativeButton("Close",null)
             .show()
+    }
+    private fun errorDistanceSettings(){
+        val labels=arrayOf("Automatic (adaptive GPS)","50 metres","100 metres","250 metres","500 metres","1 kilometre","2 kilometres","Custom distance")
+        val values=doubleArrayOf(100.0,50.0,100.0,250.0,500.0,1000.0,2000.0,-1.0)
+        AlertDialog.Builder(this).setTitle("Error Distance / Search Radius")
+            .setItems(labels){_,i->
+                if(values[i]<0){
+                    input("Custom Search Radius","Metres (10 - 5000)",searchRadiusM.toInt().toString()){s->
+                        val m=s.trim().toDouble().coerceIn(10.0,5000.0)
+                        searchRadiusM=m;adaptiveRadius=false
+                        prefs.edit().putFloat("searchRadiusM",m.toFloat()).putBoolean("adaptiveRadius",false).apply()
+                        speak("Search radius set to ${m.toInt()} m")
+                    }
+                }else{
+                    adaptiveRadius=(i==0)
+                    searchRadiusM=values[i]
+                    prefs.edit().putFloat("searchRadiusM",searchRadiusM.toFloat()).putBoolean("adaptiveRadius",adaptiveRadius).apply()
+                    speak("Search radius: ${labels[i]}")
+                }
+            }.show()
+    }
+    private fun switchRoute(){
+        if(altRoutes.size<2){speak("No alternative routes available");return}
+        altRouteIndex=(altRouteIndex+1)%altRoutes.size
+        route=altRoutes[altRouteIndex]
+        next=fix?.let{Guidance.advance(it,route,0,accuracy)}?:0
+        map.route=route;map.invalidate();render()
+        speak("Route ${altRouteIndex+1} of ${altRoutes.size}")
+    }
+    private fun searchMap(){
+        input("Search Map","Landmark, address, or place",""){query->
+            val q=query.trim()
+            if(q.isEmpty())return@input
+            dataWorker.execute{
+                val results=ArrayList<Pair<String,Point>>()
+                runCatching{
+                    val url="https://nominatim.openstreetmap.org/search?format=json&limit=5&q="+java.net.URLEncoder.encode(q,"UTF-8")
+                    val conn=java.net.URL(url).openConnection() as java.net.HttpURLConnection
+                    conn.setRequestProperty("User-Agent","HVPS-Pilot/0.1 (bd.hvps.app; Android)")
+                    conn.connectTimeout=5000;conn.readTimeout=5000
+                    val arr=org.json.JSONArray(conn.inputStream.bufferedReader().readText())
+                    conn.disconnect()
+                    for(i in 0 until arr.length()){
+                        val o=arr.getJSONObject(i)
+                        results.add(o.getString("display_name").take(60) to Point(o.getDouble("lat"),o.getDouble("lon")))
+                    }
+                }
+                runOnUiThread{
+                    if(results.isEmpty()){speak("No places found for $q");return@runOnUiThread}
+                    AlertDialog.Builder(this).setTitle("Select destination")
+                        .setItems(results.map{it.first}.toTypedArray()){_,idx->
+                            val chosen=results[idx]
+                            map.center=chosen.second
+                            select(chosen.second)
+                        }.show()
+                }
+            }
+        }
     }
     private fun configureBackend(){
         input("Backend address","HTTPS origin or private LAN http://host:port",prefs.getString("api","").orEmpty()){value->
@@ -846,7 +925,7 @@ class MainActivity:Activity(),LocationListener,SensorEventListener {
                     val response=runCatching{
                         cancellation.check()
                         val compressed=CameraPreview.compress(image)
-                        api.localize(compressed,point,gpsAccuracy,assisted,cancellation)
+                        api.localize(compressed,point,gpsAccuracy,assisted,cancellation,searchRadiusM,adaptiveRadius)
                     }
                     runOnUiThread{
                         if(generation==scanGeneration && active && !isDestroyed){
