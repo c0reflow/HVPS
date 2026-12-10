@@ -1,5 +1,5 @@
 import http from "node:http";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
@@ -118,6 +118,8 @@ export function createServer(options = {}) {
   const cachePath = options.cachePath ?? DEFAULT_CACHE;
   const pythonBin = options.pythonBin ?? DEFAULT_PYTHON;
   const matcherScript = path.join(BACKEND_ROOT, "vision", "matcher.py");
+  const workerScript = options.workerScript ?? path.join(BACKEND_ROOT, "vision", "worker_server.py");
+  const usePersistentWorker = options.usePersistentWorker ?? true;
   const shareTtlMs = options.shareTtlMs ?? SHARE_TTL_MS;
   const workerTimeoutMs = options.workerTimeoutMs ?? WORKER_TIMEOUT_MS;
   const publicOrigin = (options.publicOrigin ?? process.env.HVPS_PUBLIC_ORIGIN ?? "").replace(/\/+$/, "");
@@ -160,7 +162,141 @@ export function createServer(options = {}) {
     return JSON.parse(text);
   }
 
+  let workerProc = null;
+  let workerReady = false;
+  let workerBuf = "";
+  let workerActive = null;
+  let serverClosing = false;
+  const workerQueue = [];
+
+  function pumpWorkerQueue() {
+    if (serverClosing || workerActive || workerQueue.length === 0) return;
+    const next = workerQueue.shift();
+    const proc = ensureWorker();
+    if (!proc || !proc.stdin || !proc.stdin.writable) {
+      next.reject(new Error("worker_unavailable"));
+      pumpWorkerQueue();
+      return;
+    }
+    const timer = setTimeout(() => {
+      if (workerActive && workerActive.id === next.id) {
+        const timedOut = workerActive;
+        workerActive = null;
+        if (workerProc === proc) {
+          workerProc = null;
+          workerReady = false;
+          try { proc.kill(); } catch {}
+        }
+        timedOut.reject(Object.assign(new Error("timeout"), { code: "TIMEOUT" }));
+        pumpWorkerQueue();
+      }
+    }, workerTimeoutMs);
+    workerActive = { ...next, timer, proc };
+    try {
+      proc.stdin.write(JSON.stringify({ ...next.payload, workerReqId: next.id }) + "\n");
+    } catch (err) {
+      if (workerActive && workerActive.id === next.id) {
+        workerActive = null;
+        clearTimeout(timer);
+        next.reject(err);
+        pumpWorkerQueue();
+      }
+    }
+  }
+
+  function ensureWorker() {
+    if (serverClosing) return null;
+    if (workerProc) return workerProc;
+    workerReady = false;
+    workerBuf = "";
+    const proc = spawn(pythonBin, [workerScript], { stdio: ["pipe", "pipe", "pipe"] });
+    workerProc = proc;
+    // Drain stderr so bursts never block the worker pipe
+    proc.stderr.resume();
+    proc.stdin.on("error", () => {});
+    proc.on("error", (err) => {
+      if (workerProc !== proc) return;
+      workerProc = null;
+      workerReady = false;
+      if (workerActive && workerActive.proc === proc) {
+        const active = workerActive;
+        workerActive = null;
+        clearTimeout(active.timer);
+        active.reject(err);
+      }
+      pumpWorkerQueue();
+    });
+    proc.stdout.on("data", (chunk) => {
+      if (workerProc !== proc) return;
+      workerBuf += chunk.toString("utf-8");
+      let nl;
+      while ((nl = workerBuf.indexOf("\n")) >= 0) {
+        const line = workerBuf.slice(0, nl).trim();
+        workerBuf = workerBuf.slice(nl + 1);
+        if (!line) continue;
+        try {
+          const msg = JSON.parse(line);
+          if (!workerReady && msg.ready) {
+            workerReady = true;
+            continue;
+          }
+          if (!workerActive || workerActive.proc !== proc || msg.workerReqId !== workerActive.id) {
+            continue;
+          }
+          const active = workerActive;
+          workerActive = null;
+          clearTimeout(active.timer);
+          if (msg.error) active.reject(new Error(msg.error));
+          else active.resolve(msg);
+          pumpWorkerQueue();
+        } catch {
+          // ignore malformed line
+        }
+      }
+    });
+    proc.on("exit", () => {
+      if (workerProc !== proc) return;
+      workerProc = null;
+      workerReady = false;
+      if (workerActive && workerActive.proc === proc) {
+        const active = workerActive;
+        workerActive = null;
+        clearTimeout(active.timer);
+        active.reject(new Error("worker_exited"));
+      }
+      pumpWorkerQueue();
+    });
+    return proc;
+  }
+
+  if (usePersistentWorker && workerTimeoutMs >= 500) {
+    ensureWorker();
+  }
+
   function runMatcher(imagePath, lat, lon, accuracyM, gpsFilter = true, debug = false, minRadiusM = 100, adaptiveRadius = true) {
+    if (usePersistentWorker && workerTimeoutMs >= 500) {
+      return new Promise((resolve, reject) => {
+        workerQueue.push({
+          id: crypto.randomUUID(),
+          resolve,
+          reject,
+          payload: {
+            cmd: "localize",
+            image: imagePath,
+            manifest: manifestPath,
+            cache: cachePath,
+            lat,
+            lon,
+            accuracyM,
+            gpsFilter,
+            debug,
+            minRadiusM,
+            adaptiveRadius,
+          },
+        });
+        pumpWorkerQueue();
+      });
+    }
     return new Promise((resolve, reject) => {
       const args = [
         matcherScript,
@@ -336,6 +472,40 @@ export function createServer(options = {}) {
       });
     }
 
+    if (req.method === "GET" && pathname === "/v1/offline-package") {
+      const west = Number(url.searchParams.get("west") ?? -180);
+      const south = Number(url.searchParams.get("south") ?? -90);
+      const east = Number(url.searchParams.get("east") ?? 180);
+      const north = Number(url.searchParams.get("north") ?? 90);
+      if (![west, south, east, north].every(Number.isFinite)) {
+        return sendJson(res, 400, { status: "invalid_input" });
+      }
+      const datasetDir = path.dirname(manifestPath);
+      const selected = landmarks.filter((lm) => {
+        const la = Number(lm.lat), lo = Number(lm.lon);
+        return la >= south && la <= north && lo >= west && lo <= east;
+      }).map((lm) => ({
+        id: lm.id,
+        label: lm.label ?? lm.id,
+        lat: lm.lat,
+        lon: lm.lon,
+        cameraLat: lm.cameraLat ?? null,
+        cameraLon: lm.cameraLon ?? null,
+        uncertaintyM: lm.uncertaintyM ?? 15,
+        referenceImages: lm.referenceImages ?? [],
+        referenceHashes: lm.referenceHashes ?? [],
+      }));
+      return sendJson(res, 200, {
+        version: "1.0",
+        supported: false,
+        status: "metadata_only",
+        generatedAt: new Date().toISOString(),
+        bounds: { west, south, east, north },
+        descriptorFormat: "orb_hamming_256",
+        landmarks: selected,
+      });
+    }
+
     if (req.method === "POST" && pathname === "/v1/shares") {
       const id = crypto.randomUUID();
       const writeToken = crypto.randomBytes(24).toString("hex");
@@ -435,6 +605,19 @@ export function createServer(options = {}) {
 
     res.writeHead(404);
     res.end();
+  });
+
+  server.on("close", () => {
+    serverClosing = true;
+    while (workerQueue.length > 0) {
+      const item = workerQueue.shift();
+      item.reject(new Error("server_closed"));
+    }
+    if (workerProc) {
+      const proc = workerProc;
+      workerProc = null;
+      try { proc.kill(); } catch {}
+    }
   });
 
   return server;

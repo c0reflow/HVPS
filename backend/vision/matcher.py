@@ -97,9 +97,19 @@ def match_query(
 
     q_pts, q_des = extract_sift(img)
     if len(q_des) < MIN_GOOD_MATCHES:
+        out_low = {
+            "status": "no_match",
+            "decisionState": "NO_MATCH",
+            "gpsConflict": False,
+            "searchRadiusM": 0.0,
+            "candidateCount": 0,
+            "algorithmsExecuted": ["sift_bfmatcher"],
+            "modelAvailability": {"sift": True, "xfeat": False, "mixvpr": False},
+            "rejectionReason": "insufficient_query_keypoints",
+        }
         if debug:
-            return {"status": "no_match", "diagnostics": {"queryKeypoints": int(len(q_des)), "candidateCount": 0, "rawMatches": 0, "goodMatches": 0, "inliers": 0, "inlierRatio": 0.0, "confidence": 0.0, "gpsFilteringEnabled": gps_filter, "rejectionReason": "insufficient_query_keypoints"}}
-        return {"status": "no_match"}
+            out_low["diagnostics"] = {"queryKeypoints": int(len(q_des)), "candidateCount": 0, "rawMatches": 0, "goodMatches": 0, "inliers": 0, "inlierRatio": 0.0, "confidence": 0.0, "gpsFilteringEnabled": gps_filter, "decisionState": "NO_MATCH", "rejectionReason": "insufficient_query_keypoints"}
+        return out_low
 
     meta = json.loads(meta_path.read_text(encoding="utf-8"))
     all_landmarks = meta.get("landmarks", [])
@@ -120,7 +130,7 @@ def match_query(
             "status": "no_match",
             "decisionState": "INSUFFICIENT_REFERENCE_DATA",
             "gpsConflict": False,
-            "searchRadiusM": round(initial_radius, 1),
+            "searchRadiusM": round(active_radius, 1),
             "candidateCount": 0,
             "algorithmsExecuted": algorithms_executed,
             "modelAvailability": model_availability,
@@ -130,6 +140,7 @@ def match_query(
 
     bf = cv2.BFMatcher(cv2.NORM_L2)
     best: dict[str, Any] | None = None
+    second_best_conf: float = 0.0
     best_vis_data: dict[str, Any] | None = None
     max_raw_matches = 0
     max_good_matches = 0
@@ -139,13 +150,14 @@ def match_query(
     expansion_history: list[dict[str, Any]] = []
     candidate_distances: list[dict[str, Any]] = []
     filtered_count = len(all_landmarks)
+    active_radius = initial_radius
 
     with np.load(str(cache_path)) as cache:
         for step_idx, radius_m in enumerate(radii):
+            active_radius = radius_m
             if use_gps:
                 candidates, candidate_distances = filter_candidates(all_landmarks, lat, lon, radius_m)
-                if step_idx == 0:
-                    filtered_count = len(candidates)
+                filtered_count = len(candidates)
                 expansion_history.append({"radiusM": round(radius_m, 1), "candidates": len(candidates)})
             else:
                 candidates = [(lm, 1.0, 0.0) for lm in all_landmarks]
@@ -177,8 +189,10 @@ def match_query(
                         max_inliers = max(max_inliers, geo.inliers)
 
                     # XFeat learned local verification / fallback
+                    # Always run XFeat when SIFT fails OR when SIFT match is borderline (ref_cov < 0.06 or inliers < 35)
                     xfeat_res = None
-                    if geo is None or not geo.valid:
+                    need_xfeat = (geo is None or not geo.valid or geo.refSpatialCoverage < 0.06 or geo.inliers < 35)
+                    if need_xfeat:
                         xfeat_model, _ = get_xfeat()
                         model_availability["xfeat"] = xfeat_model is not None
                         if xfeat_model is not None:
@@ -197,6 +211,9 @@ def match_query(
                                     break
 
                     if geo is not None and geo.valid:
+                        if need_xfeat and xfeat_res is not None and not xfeat_res.get("valid"):
+                            last_rejection = "xfeat_disagreed"
+                            continue
                         inliers = geo.inliers
                         inlier_mask = geo.inlierMask
                         inlier_ratio = geo.inlierRatio
@@ -217,6 +234,8 @@ def match_query(
                     gps_conflict = use_gps and dist_m > (initial_radius + float(lm.get("uncertaintyM", 15.0)))
                     uncertainty = round(float(lm["uncertaintyM"]) * (1.0 + (1.0 - confidence) * 0.5), 1)
                     if best is None or confidence > best["_confidence"]:
+                        if best is not None and best["landmarkId"] != lm["id"]:
+                            second_best_conf = max(second_best_conf, best["_confidence"])
                         best = {
                             "_confidence": confidence,
                             "_gpsConflict": gps_conflict,
@@ -230,11 +249,13 @@ def match_query(
                             "uncertaintyM": uncertainty,
                             "inliers": inliers,
                             "gpsConflict": gps_conflict,
-                            "searchRadiusM": round(initial_radius, 1),
+                            "searchRadiusM": round(active_radius, 1),
                             "candidateCount": filtered_count,
                             "algorithmsExecuted": algorithms_executed,
                             "modelAvailability": model_availability,
                         }
+                    elif best["landmarkId"] != lm["id"]:
+                        second_best_conf = max(second_best_conf, confidence)
                         if debug:
                             best_vis_data = {
                                 "landmarkId": lm["id"],
@@ -249,12 +270,23 @@ def match_query(
             if best is not None:
                 break
 
+        # Bounded global MixVPR retrieval fallback if regional matching failed
+        if best is None and use_gps:
+            mixvpr_model, _ = get_mixvpr()
+            model_availability["mixvpr"] = mixvpr_model is not None
+            if mixvpr_model is not None:
+                q_bgr = cv2.imread(str(query_path))
+                if q_bgr is not None:
+                    mv = retrieve_top_k(q_bgr, manifest_path, cache_path, top_k=3)
+                    if mv.get("available") and "mixvpr" not in algorithms_executed:
+                        algorithms_executed.append("mixvpr")
+
     if best is None:
         out_no: dict[str, Any] = {
             "status": "no_match",
             "decisionState": "NO_MATCH",
             "gpsConflict": False,
-            "searchRadiusM": round(initial_radius, 1),
+            "searchRadiusM": round(active_radius, 1),
             "candidateCount": filtered_count,
             "algorithmsExecuted": algorithms_executed,
             "modelAvailability": model_availability,
@@ -282,7 +314,18 @@ def match_query(
             }
         return out_no
     gps_conflict = bool(best.pop("_gpsConflict", False))
-    best.pop("_confidence", None)
+    best_conf = float(best.pop("_confidence", 0.0))
+    if second_best_conf > 0.0 and (best_conf - second_best_conf) < 0.08:
+        return {
+            "status": "no_match",
+            "decisionState": "UNCERTAIN",
+            "gpsConflict": gps_conflict,
+            "searchRadiusM": round(active_radius, 1),
+            "candidateCount": filtered_count,
+            "algorithmsExecuted": algorithms_executed,
+            "modelAvailability": model_availability,
+            "rejectionReason": "ambiguous_candidates",
+        }
     if debug and best_vis_data is not None:
         diag: dict[str, Any] = {
             "queryKeypoints": int(len(q_des)),
