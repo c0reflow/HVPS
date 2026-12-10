@@ -8,3 +8,5 @@
 |Antigravity|Share API and viewer|Position contract|Second client receives latest fix; expired and revoked tokens fail|
 |Codex|Sharing UI and offline preload|Share endpoints; offline-permitted tiles|Consent and revoke work; cached area opens offline with attribution and bounded storage|
 |Codex|Integration|Reviewed backend commits and phone|Build APK, exercise real workflow and record pass/fail/deferred per feature|
+
+For every row, apply the mandatory AGENTS.md communication protocol in C:\Users\m0ini\Documents\Codex\2026-12-10\hvps-phase-0-rapid-environment-initialization-3\hvps-shared. Task acceptance includes the mailbox checks, a completion message with tests and commit SHA, and an atomic update of your own status record.
