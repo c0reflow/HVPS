@@ -21,7 +21,10 @@ data class VisualResult(
     val rejectionReason: String? = null,
     val latencyMs: Double? = null,
     val label: String? = null,
-    val isFixture: Boolean = false
+    val isFixture: Boolean = false,
+    val possibleLabel: String? = null,
+    val evidenceStrength: String? = null,
+    val positionVerified: Boolean = false
 ) {
     companion object {
         @JvmStatic fun radius(accuracyM: Double?): Double =
@@ -94,7 +97,10 @@ data class VisualResult(
                 rejectionReason = json.optString("rejectionReason").takeIf { it.isNotBlank() }?.take(160),
                 latencyMs = number("latencyMs"),
                 label = json.optString("label").takeIf { it.isNotBlank() }?.take(160),
-                isFixture = json.optBoolean("isFixture", false)
+                isFixture = json.optBoolean("isFixture", false),
+                possibleLabel = json.optJSONObject("possibleLandmark")?.optString("label")?.takeIf { it.isNotBlank() }?.take(80),
+                evidenceStrength = json.optJSONObject("possibleLandmark")?.optString("evidenceStrength")?.takeIf { it.isNotBlank() },
+                positionVerified = json.optBoolean("positionVerified", raw == "MATCHED")
             )
         }
     }

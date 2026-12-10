@@ -442,8 +442,9 @@ class MainActivity:Activity(),LocationListener,SensorEventListener {
             }
             if(values.isEmpty())"" else " · "+values.joinToString(" · ")
         }.orEmpty()
+        val plrNote=visual?.possibleLabel?.let{" · Possible: $it (${visual?.evidenceStrength?:"weak"}, ${if(visual?.positionVerified==true)"Verified" else "Unverified"})"}.orEmpty()
         visualLine.text=if(loading)"Saving offline streets · "+downloadBytes/1024+" KB" else
-            (if(scanning)"Matching · "+((now()-scanStarted)/1000)+"s" else visualStatus)+serverReport
+            (if(scanning)"Matching · "+((now()-scanStarted)/1000)+"s" else visualStatus)+plrNote+serverReport
         visualLine.visibility=if(full && !loading && !scanning)View.GONE else View.VISIBLE
         trackingLabel.visibility=if(!full && relative?.quality=="lost")View.VISIBLE else View.GONE
         trackingLabel.text=tracking
@@ -561,6 +562,7 @@ class MainActivity:Activity(),LocationListener,SensorEventListener {
             "Localization settings" to {localizationSettings()},
             "Last visual result" to {visualDetails()},
             "Debug Console" to {debugConsole()},
+            "Sensor Calibration" to {sensorCalibration()},
             "Backend address" to {configureBackend()},
             (if(prefs.contains("pendingRevoke"))"Retry link revocation" else if(share==null)"Start live sharing" else "Manage live sharing") to {sharing()},
             (if(lowPower)"Low power · on" else "Low power · off") to {lowPower=!lowPower;prefs.edit().putBoolean("lowPower",lowPower).apply();listen();camera?.frameIntervalMs=if(lowPower)350 else 150;speak(if(lowPower)"Low power enabled" else "Standard performance")},
@@ -600,6 +602,46 @@ class MainActivity:Activity(),LocationListener,SensorEventListener {
                 startActivity(Intent.createChooser(intent,"Export Debug Logs"))
             }
             .setNegativeButton("Clear"){_,_->DebugLog.clear();speak("Debug logs cleared")}
+            .show()
+    }
+    private fun sensorCalibration(){
+        val gpsInfo=freshGps()?.let{"GPS ${it.provider} ±${it.accuracy.roundToInt()}m (${(now()-it.elapsedRealtimeNanos/1000000)/1000}s ago)"}?:"GPS: no fresh fix"
+        val gyroBias=prefs.getString("gyroBias","0.0, 0.0, 0.0")
+        val magStatus=if(heading!=null && now()-headingAt<3000)"Heading ${heading!!.roundToInt()}° (active)" else "Compass: move phone in figure-8"
+        val camInfo=if(relative!=null)"Visual tracking: ${relative!!.quality} (${relative!!.features} pts)" else "Visual tracking: idle"
+        val msg=StringBuilder()
+            .appendLine("• $gpsInfo")
+            .appendLine("• $magStatus")
+            .appendLine("• Gyro bias offset: [$gyroBias] rad/s")
+            .appendLine("• $camInfo")
+            .appendLine("\nNote: Android hardware sensors are calibrated at OS level; app-level bias & fresh-fix checks are persisted.")
+            .toString()
+        AlertDialog.Builder(this).setTitle("Sensor Calibration")
+            .setMessage(msg)
+            .setPositiveButton("Calibrate All"){_,_->
+                val g=sensors.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
+                if(g!=null){
+                    val l=object:SensorEventListener{
+                        override fun onSensorChanged(e:SensorEvent){
+                            sensors.unregisterListener(this)
+                            val b="${"%.4f".format(e.values[0])}, ${"%.4f".format(e.values[1])}, ${"%.4f".format(e.values[2])}"
+                            prefs.edit().putString("gyroBias",b).apply()
+                            DebugLog.add("CALIB","Gyro bias sampled: $b")
+                            speak("Calibration updated")
+                        }
+                        override fun onAccuracyChanged(s:Sensor?,a:Int){}
+                    }
+                    sensors.registerListener(l,g,SensorManager.SENSOR_DELAY_NORMAL)
+                } else {
+                    speak("Gyroscope unavailable; GPS/compass checked")
+                }
+            }
+            .setNeutralButton("Reset"){_,_->
+                prefs.edit().remove("gyroBias").apply()
+                DebugLog.add("CALIB","Calibration reset")
+                speak("Calibration reset")
+            }
+            .setNegativeButton("Close",null)
             .show()
     }
     private fun configureBackend(){

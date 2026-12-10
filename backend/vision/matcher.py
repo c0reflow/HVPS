@@ -152,6 +152,7 @@ def match_query(
     evaluated_keys: set[str] = set()
     reference_scores: list[dict[str, Any]] = []
     weak_candidate: dict[str, Any] | None = None
+    lm_visual_agg: dict[str, dict[str, Any]] = {}
     expansion_history: list[dict[str, Any]] = []
     candidate_distances: list[dict[str, Any]] = []
     filtered_count = len(all_landmarks)
@@ -240,6 +241,11 @@ def match_query(
                                 "rejectionReason": last_rejection,
                             })
                         x_inl = int(xfeat_res.get("inliers", 0)) if xfeat_res else 0
+                        s_inl = geo.inliers if geo else 0
+                        local_vis = min(1.0, max(s_inl, x_inl) / 35.0) if max(s_inl, x_inl) > 0 else min(0.35, len(good) / 35.0)
+                        agg = lm_visual_agg.setdefault(str(lm["id"]), {"lm": lm, "gpsScore": gps_score, "localVisual": 0.0, "mixvpr": 0.0})
+                        agg["localVisual"] = max(agg["localVisual"], local_vis)
+                        agg["gpsScore"] = max(agg["gpsScore"], gps_score)
                         if use_gps and dist_m <= active_radius and (x_inl >= 8 or len(good) >= 8):
                             w_score = min(0.45, 0.20 * min(max(x_inl, len(good)) / 20.0, 1.0) + 0.25 * gps_score)
                             if weak_candidate is None or w_score > weak_candidate["confidence"]:
@@ -311,6 +317,15 @@ def match_query(
                 if mv.get("available") and "mixvpr" not in algorithms_executed:
                     algorithms_executed.append("mixvpr")
                 mv_cands = mv.get("candidates", [])
+                for mc in mv_cands:
+                    lid = str(mc.get("landmarkId", ""))
+                    if lid in lm_visual_agg:
+                        lm_visual_agg[lid]["mixvpr"] = max(lm_visual_agg[lid]["mixvpr"], float(mc.get("similarity", 0.0)))
+                    else:
+                        for lm_entry in all_landmarks:
+                            if str(lm_entry["id"]) == lid:
+                                lm_visual_agg[lid] = {"lm": lm_entry, "gpsScore": 0.0, "localVisual": 0.0, "mixvpr": float(mc.get("similarity", 0.0))}
+                                break
                 if mv_cands and weak_candidate is None:
                     top_mv = mv_cands[0]
                     sim = float(top_mv.get("similarity", 0.0))
@@ -328,7 +343,41 @@ def match_query(
                                 }
                                 break
 
+    def _build_plr() -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+        w_vis = 0.35
+        w_mv = 0.30 if model_availability.get("mixvpr") else 0.0
+        w_gps = 0.25 if use_gps else 0.0
+        w_tmp = 0.10
+        w_sum = w_vis + w_mv + w_gps + w_tmp
+        ranked: list[dict[str, Any]] = []
+        for lid, item in lm_visual_agg.items():
+            lv = float(item["localVisual"])
+            mv = float(item["mixvpr"])
+            gs = float(item["gpsScore"]) if use_gps else 0.0
+            ts = 0.0
+            # Never generate a visual suggestion from GPS proximity alone
+            if lv < 0.15 and mv < 0.45:
+                continue
+            r_score = (w_vis * lv + w_mv * mv + w_gps * gs + w_tmp * ts) / w_sum
+            strength = "strong" if r_score >= 0.60 else ("moderate" if r_score >= 0.35 else "weak")
+            lm_obj = item["lm"]
+            ranked.append({
+                "landmarkId": lm_obj["id"],
+                "label": lm_obj["label"],
+                "vicinity": {"lat": lm_obj["lat"], "lon": lm_obj["lon"]},
+                "rankingScore": round(r_score, 4),
+                "visualScore": round(lv, 4),
+                "mixvprSimilarity": round(mv, 4),
+                "gpsScore": round(gs, 4),
+                "temporalScore": round(ts, 4),
+                "evidenceStrength": strength,
+                "positionVerified": False,
+            })
+        ranked.sort(key=lambda x: x["rankingScore"], reverse=True)
+        return (ranked[0] if ranked else None), ranked[:5]
+
     if best is None:
+        possible_lm, ranked_cands = _build_plr()
         if weak_candidate is not None:
             out_unc: dict[str, Any] = {
                 "status": "no_match",
@@ -345,6 +394,9 @@ def match_query(
                 "algorithmsExecuted": algorithms_executed,
                 "modelAvailability": model_availability,
                 "rejectionReason": "weak_visual_with_gps_consistency",
+                "possibleLandmark": possible_lm,
+                "rankedCandidates": ranked_cands,
+                "positionVerified": False,
             }
             if debug:
                 out_unc["diagnostics"] = {"referenceScores": reference_scores, "decisionState": "UNCERTAIN"}
@@ -358,6 +410,9 @@ def match_query(
             "algorithmsExecuted": algorithms_executed,
             "modelAvailability": model_availability,
             "rejectionReason": last_rejection,
+            "possibleLandmark": possible_lm,
+            "rankedCandidates": ranked_cands,
+            "positionVerified": False,
         }
         if debug:
             out_no["diagnostics"] = {
