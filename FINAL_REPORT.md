@@ -1,3 +1,31 @@
+# HVPS 0.1.2 pre-merge review
+
+Review target is Antigravity commit 7ba25ac58d58efe8a112908ed765fb098427d2de. It was tested from an isolated Git archive, outside both active worktrees, using the existing Python environment. It has not been merged because the worker correctness gate failed. Version 0.1.2 has not been built or released.
+
+| Independent check | Actual result |
+|---|---|
+| Previous hybrid-decisions.mjs regression harness | 6 passed, including all five decision scenarios |
+| Concurrent payload correlation and request parameter forwarding | Passed |
+| Worker reuse across requests | Passed, same controlled-worker PID |
+| Crash recovery | Passed |
+| Mismatched/late response ID rejection | Passed |
+| Queued request following a predecessor timeout | Failed, HTTP 400 instead of successful result |
+| Diagnostic stderr draining | Failed, stderr pipe fills and request reaches HTTP 504 |
+| Client cancellation followed by queued request | Failed, queued result receives HTTP 400 |
+| Worker safety harness total | 3 passed, 3 failed |
+| Isolated dependency resolver configuration | Passed offline tasks check in 34 seconds |
+
+The timeout path kills the old process and immediately starts another. The old process exit callback then clears the shared worker state and rejects the new process's active request. Callbacks need process-generation guards. The worker stderr pipe also needs continuous draining. C-021 and C-022 publish reproductions and the review gate to Antigravity.
+
+These tests use controlled worker fixtures and synthetic landmark images. They establish engineering regressions without a physical accuracy claim. Persistent pipeline initialization is present, but successful on-device positioning and real-world model accuracy remain unverified.
+
+DEPENDENCY_RECOVERY.md now contains exact manual PowerShell commands and an isolated dependency-recovery Gradle project. Network elevation is unavailable in the managed permission profile. Existing caches, build-offline.ps1 and both previous APKs remain intact. Actual native artifact downloads remain blocked.
+
+Before release, rerun checks/worker-safety.mjs and checks/hybrid-decisions.mjs against the corrected backend, then the integrated API suite, Android policy checks, build/signature/version/integrity checks and DEVICE_TEST.md. The next Android APK must retain the 45-second recognition read timeout.
+
+The following section records the preserved 0.1.1 candidate.
+
+---
 # HVPS Prototype 1 production API integration candidate
 
 Version 0.1.1 integrates backend commit b44645189586efe6389b6aefaa80bf4c44caebfe. This is an engineering candidate for independent phone testing. The project remains in progress.

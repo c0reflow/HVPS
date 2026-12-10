@@ -1,3 +1,6 @@
+The 0.1.2 pre-merge worker gate currently fails. No 0.1.2 APK is available. Preserve the 0.1 and 0.1.1 candidates while Antigravity corrects the timeout/cancellation and stderr failures. Execute this checklist only after the corrected backend passes the independent worker and hybrid-decision suites.
+
+Before physical QA, record the backend commit and test two simultaneous clients. Cancel or time out one recognition request and confirm the other client receives its own result. Restart the worker process and confirm recovery. Any mixed, missing or obsolete result is a failure.
 # Physical-device test for the next integrated APK
 
 1. Keep the 131aa7d APK as the fallback. Install HVPS-Prototype1-0.1.1.apk when available.
