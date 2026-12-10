@@ -125,9 +125,10 @@ export function renderAdminHtml() {
       for (const lm of data.landmarks) {
         const tr = document.createElement("tr");
         const imgFile = (lm.referenceImages && lm.referenceImages[0]) || "";
+        const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
         tr.innerHTML =
-          "<td>" + lm.id + "</td>" +
-          "<td>" + (lm.label || "") + "</td>" +
+          "<td>" + esc(lm.id) + "</td>" +
+          "<td>" + esc(lm.label) + "</td>" +
           "<td>" + lm.lat.toFixed(6) + ", " + lm.lon.toFixed(6) + "</td>" +
           "<td>" + lm.uncertaintyM + " m</td>" +
           "<td>" + (imgFile ? "<img class='thumb' src='/admin/api/images/" + encodeURIComponent(imgFile) + "'>" : "") + "</td>" +
@@ -207,7 +208,7 @@ export function renderQaHtml() {
   </div>
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
   <script>
-    let qaMap = null, qaLayer = null;
+    let qaMap = null, qaLayer = null, lastLocalizeData = null;
     document.getElementById("qaForm").addEventListener("submit", async (e) => {
       e.preventDefault();
       const form = new FormData();
@@ -281,8 +282,9 @@ export function renderQaHtml() {
 
     let lastCompareData = null;
     document.getElementById("exportQaBtn").addEventListener("click", () => {
-      if (!lastCompareData) { alert("Run a comparison first."); return; }
-      const blob = new Blob([JSON.stringify(lastCompareData, null, 2)], { type: "application/json" });
+      if (!lastCompareData && !lastLocalizeData) { alert("Run a localization or comparison first."); return; }
+      const payload = { localizeResponse: lastLocalizeData, benchmarkComparison: lastCompareData, exportedAt: new Date().toISOString() };
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
       const a = document.createElement("a");
       a.href = URL.createObjectURL(blob);
       a.download = "hvps-benchmark-" + Date.now() + ".json";
@@ -462,6 +464,16 @@ export function createAdminHandler({
         if (!Array.isArray(list)) {
           sendJson(res, 400, { error: "Invalid manifest format" });
           return true;
+        }
+        const rootResolved = path.resolve(datasetDir);
+        for (const lm of list) {
+          for (const rel of lm.referenceImages ?? []) {
+            const full = path.resolve(datasetDir, String(rel));
+            if (!full.startsWith(rootResolved + path.sep)) {
+              sendJson(res, 400, { error: `Invalid reference path: ${rel}` });
+              return true;
+            }
+          }
         }
         const summary = await saveManifest(list);
         sendJson(res, 200, { status: "ok", ...summary });
