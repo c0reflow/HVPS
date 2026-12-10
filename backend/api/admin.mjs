@@ -295,12 +295,28 @@ export function renderQaHtml() {
       const f = document.getElementById("qaForm");
       if (!f.image.files[0]) { alert("Select a query JPEG first."); return; }
       const out = document.getElementById("compareOut");
-      out.innerHTML = "<div class='card'>Running 4-method comparison…</div>";
+      out.innerHTML = "<div class='card'>Running 4-method comparison &amp; production /v1/localize…</div>";
       const form = new FormData();
       form.set("image", f.image.files[0]);
-      const res = await fetch("/qa/compare", { method: "POST", body: form });
+
+      const locForm = new FormData();
+      locForm.set("requestId", f.requestId.value || "qa-compare");
+      locForm.set("image", f.image.files[0]);
+      if (f.lat.value !== "") locForm.set("lat", f.lat.value);
+      if (f.lon.value !== "") locForm.set("lon", f.lon.value);
+      if (f.accuracyM.value !== "") locForm.set("accuracyM", f.accuracyM.value);
+      locForm.set("gpsFilter", f.gpsFilter.checked ? "true" : "false");
+      locForm.set("minRadiusM", f.minRadiusM.value || "100");
+      locForm.set("adaptiveRadius", f.adaptiveRadius.checked ? "true" : "false");
+      locForm.set("debug", "true");
+
+      const [res, locRes] = await Promise.all([
+        fetch("/qa/compare", { method: "POST", body: form }),
+        fetch("/v1/localize", { method: "POST", body: locForm }),
+      ]);
       const data = await res.json();
       lastCompareData = data;
+      lastLocalizeData = await locRes.json();
       if (!res.ok || data.error) {
         out.innerHTML = "<div class='card'>Error: " + (data.error || res.status) + "</div>";
         return;
