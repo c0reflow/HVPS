@@ -124,14 +124,20 @@ export function renderAdminHtml() {
       tbody.innerHTML = "";
       for (const lm of data.landmarks) {
         const tr = document.createElement("tr");
-        const imgFile = (lm.referenceImages && lm.referenceImages[0]) || "";
+        const refs = lm.referenceImages || [];
         const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+        const thumbs = refs.map((imgFile, idx) =>
+          "<div style='display:inline-block;margin:2px;text-align:center;'>" +
+          "<img class='thumb' src='/admin/api/images/" + encodeURIComponent(imgFile) + "'><br>" +
+          "<button class='danger' style='padding:2px 6px;font-size:0.75rem;' onclick='delRef(" + JSON.stringify(lm.id) + "," + idx + ")'>Remove #" + idx + "</button>" +
+          "</div>"
+        ).join("");
         tr.innerHTML =
           "<td>" + esc(lm.id) + "</td>" +
           "<td>" + esc(lm.label) + "</td>" +
           "<td>" + lm.lat.toFixed(6) + ", " + lm.lon.toFixed(6) + "</td>" +
           "<td>" + lm.uncertaintyM + " m</td>" +
-          "<td>" + (imgFile ? "<img class='thumb' src='/admin/api/images/" + encodeURIComponent(imgFile) + "'>" : "") + "</td>" +
+          "<td>" + thumbs + "</td>" +
           "<td><button class='danger' onclick='delLm(" + JSON.stringify(lm.id) + ")'>Delete</button></td>";
         tbody.appendChild(tr);
       }
@@ -150,6 +156,11 @@ export function renderAdminHtml() {
 
     async function delLm(id) {
       await fetch("/admin/api/landmarks/" + encodeURIComponent(id), { method: "DELETE" });
+      loadLandmarks();
+    }
+
+    async function delRef(id, idx) {
+      await fetch("/admin/api/landmarks/" + encodeURIComponent(id) + "/references/" + idx, { method: "DELETE" });
       loadLandmarks();
     }
 
@@ -569,6 +580,28 @@ export function createAdminHandler({
       } catch (err) {
         sendJson(res, 400, { error: err.message });
       }
+      return true;
+    }
+
+    const delRefMatch = pathname.match(/^\/admin\/api\/landmarks\/([^/]+)\/references\/(\d+)$/);
+    if (req.method === "DELETE" && delRefMatch) {
+      const id = decodeURIComponent(delRefMatch[1]);
+      const refIdx = Number(delRefMatch[2]);
+      const landmarks = [...getLandmarks()];
+      const idx = landmarks.findIndex((l) => l.id === id);
+      if (idx < 0 || !landmarks[idx].referenceImages || refIdx >= landmarks[idx].referenceImages.length) {
+        res.writeHead(404);
+        res.end();
+        return true;
+      }
+      landmarks[idx] = {
+        ...landmarks[idx],
+        referenceImages: landmarks[idx].referenceImages.filter((_, i) => i !== refIdx),
+        referenceHashes: (landmarks[idx].referenceHashes ?? []).filter((_, i) => i !== refIdx),
+      };
+      await saveManifest(landmarks);
+      res.writeHead(204);
+      res.end();
       return true;
     }
 
