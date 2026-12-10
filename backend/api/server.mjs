@@ -20,7 +20,7 @@ const DEFAULT_PYTHON = process.env.HVPS_PYTHON_BIN ?? (process.platform === "win
   : path.join(BACKEND_ROOT, ".venv", "bin", "python"));
 
 const MAX_IMAGE_BYTES = 2 * 1024 * 1024;
-const WORKER_TIMEOUT_MS = 5000;
+const WORKER_TIMEOUT_MS = Number(process.env.HVPS_WORKER_TIMEOUT_MS ?? 15000);
 const SHARE_TTL_MS = 30 * 60 * 1000;
 const VALID_SOURCES = new Set(["gps", "visual_vicinity", "dead_reckoning"]);
 
@@ -258,7 +258,18 @@ export function createServer(options = {}) {
         await fsp.writeFile(tempFile, buf);
 
         if (landmarks.length === 0) {
-          return sendJson(res, 200, { requestId, status: "no_match" });
+          return sendJson(res, 200, {
+            requestId,
+            status: "no_match",
+            decisionState: "INSUFFICIENT_REFERENCE_DATA",
+            gpsConflict: false,
+            searchRadiusM: 0,
+            candidateCount: 0,
+            algorithmsExecuted: [],
+            modelAvailability: { sift: true, xfeat: false, mixvpr: false },
+            latencyMs: 0,
+            rejectionReason: "insufficient_reference_data",
+          });
         }
 
         const rawGpsFilter = String(form.get("gpsFilter") ?? "true").trim().toLowerCase();
@@ -272,15 +283,17 @@ export function createServer(options = {}) {
           return sendJson(res, 503, { requestId, status: "busy" });
         }
         activeLocalize += 1;
+        const t0 = Date.now();
         try {
           const result = await runMatcher(tempFile, lat, lon, accuracyM, gpsFilter, debug, minRadiusM, adaptiveRadius);
+          const latencyMs = Date.now() - t0;
           if (result.status === "ok") {
-            return sendJson(res, 200, { requestId, ...result });
+            return sendJson(res, 200, { requestId, latencyMs, ...result });
           }
           if (result.status === "invalid_input") {
             return sendJson(res, 400, { requestId, status: "invalid_input" });
           }
-          return sendJson(res, 200, { requestId, ...result });
+          return sendJson(res, 200, { requestId, latencyMs, ...result });
         } finally {
           activeLocalize -= 1;
         }

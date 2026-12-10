@@ -14,6 +14,8 @@ import numpy as np
 
 from geometric_verification import verify_homography
 from importer import build_cache, extract_sift, resize_gray
+from mixvpr_retriever import get_mixvpr, retrieve_top_k
+from xfeat_matcher import get_xfeat, match_xfeat
 
 MIN_GOOD_MATCHES = 10
 MIN_INLIERS = 20
@@ -101,9 +103,30 @@ def match_query(
 
     meta = json.loads(meta_path.read_text(encoding="utf-8"))
     all_landmarks = meta.get("landmarks", [])
+    model_availability = {
+        "sift": True,
+        "xfeat": True,
+        "mixvpr": False,
+    }
+    algorithms_executed: list[str] = []
     use_gps = gps_filter and lat is not None and lon is not None
+    if use_gps:
+        algorithms_executed.append("gps_adaptive_filter")
     initial_radius = compute_search_radius(accuracy_m, min_radius_m, adaptive_radius) if use_gps else 0.0
     radii = sorted({initial_radius, max(initial_radius, 250.0), max(initial_radius, 500.0)}) if use_gps else [0.0]
+
+    if not all_landmarks:
+        res_empty: dict[str, Any] = {
+            "status": "no_match",
+            "decisionState": "INSUFFICIENT_REFERENCE_DATA",
+            "gpsConflict": False,
+            "searchRadiusM": round(initial_radius, 1),
+            "candidateCount": 0,
+            "algorithmsExecuted": algorithms_executed,
+            "modelAvailability": model_availability,
+            "rejectionReason": "insufficient_reference_data",
+        }
+        return res_empty
 
     bf = cv2.BFMatcher(cv2.NORM_L2)
     best: dict[str, Any] | None = None
@@ -138,25 +161,54 @@ def match_query(
                         continue
 
                     knn = bf.knnMatch(q_des, r_des, k=2)
+                    if "sift_bfmatcher" not in algorithms_executed:
+                        algorithms_executed.append("sift_bfmatcher")
                     max_raw_matches = max(max_raw_matches, len(knn))
                     good = [m for pair in knn if len(pair) == 2 and pair[0].distance < RATIO_THRESH * pair[1].distance for m in [pair[0]]]
                     max_good_matches = max(max_good_matches, len(good))
-                    if len(good) < MIN_GOOD_MATCHES:
-                        last_rejection = "insufficient_good_matches"
-                        continue
 
-                    src_pts = np.float32([q_pts[m.queryIdx] for m in good]).reshape(-1, 1, 2)
-                    dst_pts = np.float32([r_pts[m.trainIdx] for m in good]).reshape(-1, 1, 2)
-                    geo = verify_homography(src_pts, dst_pts, img.shape[:2], len(good), RANSAC_REPROJ_THRESH, MIN_INLIERS)
-                    max_inliers = max(max_inliers, geo.inliers)
-                    if not geo.valid:
-                        last_rejection = geo.rejectionReason
-                        continue
+                    geo = None
+                    if len(good) >= MIN_GOOD_MATCHES:
+                        src_pts = np.float32([q_pts[m.queryIdx] for m in good]).reshape(-1, 1, 2)
+                        dst_pts = np.float32([r_pts[m.trainIdx] for m in good]).reshape(-1, 1, 2)
+                        geo = verify_homography(src_pts, dst_pts, img.shape[:2], len(good), RANSAC_REPROJ_THRESH, MIN_INLIERS)
+                        if "geometric_verification" not in algorithms_executed:
+                            algorithms_executed.append("geometric_verification")
+                        max_inliers = max(max_inliers, geo.inliers)
 
-                    inliers = geo.inliers
-                    inlier_mask = geo.inlierMask
-                    inlier_ratio = geo.inlierRatio
-                    spatial_spread = geo.spatialCoverage
+                    # XFeat learned local verification / fallback
+                    xfeat_res = None
+                    if geo is None or not geo.valid:
+                        xfeat_model, _ = get_xfeat()
+                        model_availability["xfeat"] = xfeat_model is not None
+                        if xfeat_model is not None:
+                            raw_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+                            lm_list = raw_manifest.get("landmarks", []) if isinstance(raw_manifest, dict) else raw_manifest
+                            lm_idx_str = key_prefix.split("__")[-1]
+                            for entry in lm_list:
+                                if str(entry.get("id")) == str(lm["id"]):
+                                    refs = entry.get("referenceImages", [])
+                                    if int(lm_idx_str) < len(refs):
+                                        ref_img = resize_gray((manifest_path.parent / refs[int(lm_idx_str)]).resolve())
+                                        if ref_img is not None:
+                                            xfeat_res = match_xfeat(img, ref_img, min_inliers=MIN_INLIERS)
+                                            if xfeat_res.get("available") and "xfeat" not in algorithms_executed:
+                                                algorithms_executed.append("xfeat")
+                                    break
+
+                    if geo is not None and geo.valid:
+                        inliers = geo.inliers
+                        inlier_mask = geo.inlierMask
+                        inlier_ratio = geo.inlierRatio
+                        spatial_spread = geo.spatialCoverage
+                    elif xfeat_res is not None and xfeat_res.get("valid"):
+                        inliers = int(xfeat_res["inliers"])
+                        inlier_mask = None
+                        inlier_ratio = float(xfeat_res["inlierRatio"])
+                        spatial_spread = float(xfeat_res["spatialCoverage"])
+                    else:
+                        last_rejection = (xfeat_res.get("rejectionReason") if xfeat_res else None) or (geo.rejectionReason if geo else "insufficient_good_matches")
+                        continue
                     confidence = min(1.0, 0.45 * min(inliers / 40.0, 1.0) + 0.25 * inlier_ratio + 0.15 * min(spatial_spread / 0.25, 1.0) + 0.15 * gps_score)
                     if confidence < 0.35:
                         last_rejection = "low_confidence"
@@ -169,12 +221,19 @@ def match_query(
                             "_confidence": confidence,
                             "_gpsConflict": gps_conflict,
                             "status": "ok",
+                            "decisionState": "GPS_CONFLICT" if gps_conflict else "MATCHED",
                             "source": "visual_vicinity",
                             "landmarkId": lm["id"],
+                            "label": lm.get("label", lm["id"]),
                             "lat": lm["lat"],
                             "lon": lm["lon"],
                             "uncertaintyM": uncertainty,
                             "inliers": inliers,
+                            "gpsConflict": gps_conflict,
+                            "searchRadiusM": round(initial_radius, 1),
+                            "candidateCount": filtered_count,
+                            "algorithmsExecuted": algorithms_executed,
+                            "modelAvailability": model_availability,
                         }
                         if debug:
                             best_vis_data = {
@@ -191,30 +250,37 @@ def match_query(
                 break
 
     if best is None:
+        out_no: dict[str, Any] = {
+            "status": "no_match",
+            "decisionState": "NO_MATCH",
+            "gpsConflict": False,
+            "searchRadiusM": round(initial_radius, 1),
+            "candidateCount": filtered_count,
+            "algorithmsExecuted": algorithms_executed,
+            "modelAvailability": model_availability,
+            "rejectionReason": last_rejection,
+        }
         if debug:
-            return {
-                "status": "no_match",
-                "diagnostics": {
-                    "queryKeypoints": int(len(q_des)),
-                    "candidateCount": filtered_count,
-                    "totalCandidates": len(all_landmarks),
-                    "rawMatches": max_raw_matches,
-                    "goodMatches": max_good_matches,
-                    "inliers": max_inliers,
-                    "inlierRatio": round(max_inliers / max(max_good_matches, 1), 4) if max_good_matches else 0.0,
-                    "confidence": 0.0,
-                    "gpsFilteringEnabled": use_gps,
-                    "minRadiusM": min_radius_m,
-                    "adaptiveRadius": adaptive_radius,
-                    "calculatedRadiusM": round(initial_radius, 1),
-                    "gpsAccuracyM": accuracy_m,
-                    "candidateDistances": candidate_distances,
-                    "expansionHistory": expansion_history,
-                    "decisionState": "NO_MATCH",
-                    "rejectionReason": last_rejection,
-                },
+            out_no["diagnostics"] = {
+                "queryKeypoints": int(len(q_des)),
+                "candidateCount": filtered_count,
+                "totalCandidates": len(all_landmarks),
+                "rawMatches": max_raw_matches,
+                "goodMatches": max_good_matches,
+                "inliers": max_inliers,
+                "inlierRatio": round(max_inliers / max(max_good_matches, 1), 4) if max_good_matches else 0.0,
+                "confidence": 0.0,
+                "gpsFilteringEnabled": use_gps,
+                "minRadiusM": min_radius_m,
+                "adaptiveRadius": adaptive_radius,
+                "calculatedRadiusM": round(initial_radius, 1),
+                "gpsAccuracyM": accuracy_m,
+                "candidateDistances": candidate_distances,
+                "expansionHistory": expansion_history,
+                "decisionState": "NO_MATCH",
+                "rejectionReason": last_rejection,
             }
-        return {"status": "no_match"}
+        return out_no
     gps_conflict = bool(best.pop("_gpsConflict", False))
     best.pop("_confidence", None)
     if debug and best_vis_data is not None:
