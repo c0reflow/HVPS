@@ -166,13 +166,14 @@ export function createServer(options = {}) {
   let workerReady = false;
   let workerBuf = "";
   let workerActive = null;
+  let serverClosing = false;
   const workerQueue = [];
 
   function pumpWorkerQueue() {
-    if (workerActive || workerQueue.length === 0) return;
+    if (serverClosing || workerActive || workerQueue.length === 0) return;
     const next = workerQueue.shift();
     const proc = ensureWorker();
-    if (!proc || !proc.stdin.writable) {
+    if (!proc || !proc.stdin || !proc.stdin.writable) {
       next.reject(new Error("worker_unavailable"));
       pumpWorkerQueue();
       return;
@@ -181,29 +182,43 @@ export function createServer(options = {}) {
       if (workerActive && workerActive.id === next.id) {
         const timedOut = workerActive;
         workerActive = null;
-        // Isolate timeout: kill stuck worker so late response cannot leak
-        if (workerProc) {
-          workerProc.kill();
+        if (workerProc === proc) {
           workerProc = null;
           workerReady = false;
+          try { proc.kill(); } catch {}
         }
         timedOut.reject(Object.assign(new Error("timeout"), { code: "TIMEOUT" }));
         pumpWorkerQueue();
       }
     }, workerTimeoutMs);
-    workerActive = { ...next, timer };
-    proc.stdin.write(JSON.stringify({ ...next.payload, workerReqId: next.id }) + "\n");
+    workerActive = { ...next, timer, proc };
+    try {
+      proc.stdin.write(JSON.stringify({ ...next.payload, workerReqId: next.id }) + "\n");
+    } catch (err) {
+      if (workerActive && workerActive.id === next.id) {
+        workerActive = null;
+        clearTimeout(timer);
+        next.reject(err);
+        pumpWorkerQueue();
+      }
+    }
   }
 
   function ensureWorker() {
+    if (serverClosing) return null;
     if (workerProc) return workerProc;
     workerReady = false;
     workerBuf = "";
-    workerProc = spawn(pythonBin, [workerScript], { stdio: ["pipe", "pipe", "pipe"] });
-    workerProc.on("error", (err) => {
+    const proc = spawn(pythonBin, [workerScript], { stdio: ["pipe", "pipe", "pipe"] });
+    workerProc = proc;
+    // Drain stderr so bursts never block the worker pipe
+    proc.stderr.resume();
+    proc.stdin.on("error", () => {});
+    proc.on("error", (err) => {
+      if (workerProc !== proc) return;
       workerProc = null;
       workerReady = false;
-      if (workerActive) {
+      if (workerActive && workerActive.proc === proc) {
         const active = workerActive;
         workerActive = null;
         clearTimeout(active.timer);
@@ -211,7 +226,8 @@ export function createServer(options = {}) {
       }
       pumpWorkerQueue();
     });
-    workerProc.stdout.on("data", (chunk) => {
+    proc.stdout.on("data", (chunk) => {
+      if (workerProc !== proc) return;
       workerBuf += chunk.toString("utf-8");
       let nl;
       while ((nl = workerBuf.indexOf("\n")) >= 0) {
@@ -224,8 +240,7 @@ export function createServer(options = {}) {
             workerReady = true;
             continue;
           }
-          if (!workerActive || msg.workerReqId !== workerActive.id) {
-            // Late or mismatched response: reject/ignore safely
+          if (!workerActive || workerActive.proc !== proc || msg.workerReqId !== workerActive.id) {
             continue;
           }
           const active = workerActive;
@@ -239,10 +254,11 @@ export function createServer(options = {}) {
         }
       }
     });
-    workerProc.on("exit", () => {
+    proc.on("exit", () => {
+      if (workerProc !== proc) return;
       workerProc = null;
       workerReady = false;
-      if (workerActive) {
+      if (workerActive && workerActive.proc === proc) {
         const active = workerActive;
         workerActive = null;
         clearTimeout(active.timer);
@@ -250,7 +266,7 @@ export function createServer(options = {}) {
       }
       pumpWorkerQueue();
     });
-    return workerProc;
+    return proc;
   }
 
   if (usePersistentWorker && workerTimeoutMs >= 500) {
@@ -481,6 +497,8 @@ export function createServer(options = {}) {
       }));
       return sendJson(res, 200, {
         version: "1.0",
+        supported: false,
+        status: "metadata_only",
         generatedAt: new Date().toISOString(),
         bounds: { west, south, east, north },
         descriptorFormat: "orb_hamming_256",
@@ -590,9 +608,15 @@ export function createServer(options = {}) {
   });
 
   server.on("close", () => {
+    serverClosing = true;
+    while (workerQueue.length > 0) {
+      const item = workerQueue.shift();
+      item.reject(new Error("server_closed"));
+    }
     if (workerProc) {
-      workerProc.kill();
+      const proc = workerProc;
       workerProc = null;
+      try { proc.kill(); } catch {}
     }
   });
 
