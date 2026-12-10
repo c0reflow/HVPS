@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
+import { createAdminHandler } from "./admin.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const BACKEND_ROOT = path.resolve(__dirname, "..");
@@ -121,8 +122,20 @@ export function createServer(options = {}) {
   const workerTimeoutMs = options.workerTimeoutMs ?? WORKER_TIMEOUT_MS;
   const publicOrigin = (options.publicOrigin ?? process.env.HVPS_PUBLIC_ORIGIN ?? "").replace(/\/+$/, "");
 
-  const landmarks = loadLandmarks(manifestPath);
+  let landmarks = loadLandmarks(manifestPath);
   const shares = new Map();
+  let activeLocalize = 0;
+  const maxConcurrentLocalize = options.maxConcurrentLocalize ?? 2;
+
+  const handleAdmin = createAdminHandler({
+    manifestPath,
+    cachePath,
+    pythonBin,
+    importerScript: path.join(BACKEND_ROOT, "vision", "importer.py"),
+    adminToken: options.adminToken ?? process.env.HVPS_ADMIN_TOKEN ?? "",
+    getLandmarks: () => landmarks,
+    setLandmarks: (next) => { landmarks = next; },
+  });
 
   function getActiveShareById(id) {
     const share = shares.get(id);
@@ -178,6 +191,8 @@ export function createServer(options = {}) {
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "localhost"}`);
     const pathname = url.pathname;
+
+    if (await handleAdmin(req, res, url)) return;
 
     if (req.method === "GET" && pathname === "/health") {
       return sendJson(res, 200, {
@@ -242,14 +257,22 @@ export function createServer(options = {}) {
           return sendJson(res, 200, { requestId, status: "no_match" });
         }
 
-        const result = await runMatcher(tempFile, lat, lon, accuracyM);
-        if (result.status === "ok") {
-          return sendJson(res, 200, { requestId, ...result });
+        if (activeLocalize >= maxConcurrentLocalize) {
+          return sendJson(res, 503, { requestId, status: "busy" });
         }
-        if (result.status === "invalid_input") {
-          return sendJson(res, 400, { requestId, status: "invalid_input" });
+        activeLocalize += 1;
+        try {
+          const result = await runMatcher(tempFile, lat, lon, accuracyM);
+          if (result.status === "ok") {
+            return sendJson(res, 200, { requestId, ...result });
+          }
+          if (result.status === "invalid_input") {
+            return sendJson(res, 400, { requestId, status: "invalid_input" });
+          }
+          return sendJson(res, 200, { requestId, status: "no_match" });
+        } finally {
+          activeLocalize -= 1;
         }
-        return sendJson(res, 200, { requestId, status: "no_match" });
       } catch (err) {
         if (err?.code === "TIMEOUT") {
           return sendJson(res, 504, { requestId, status: "timeout" });
