@@ -235,8 +235,9 @@ class MainActivity:Activity(),LocationListener,SensorEventListener {
         val meters=if(q!=null && dest!=null)remaining(q,dest).roundToInt() else null
         notice.text=when{
             now()<alertUntil->alert
-            !has(Manifest.permission.ACCESS_COARSE_LOCATION)->"Location permission needed"
+            !has(Manifest.permission.ACCESS_COARSE_LOCATION) && gpsAssisted->"GPS permission unavailable"
             scanning->"Recognizing landmark · "+((now()-scanStarted)/1000)+"s"
+            q==null && !gpsAssisted->"Visual-only positioning"
             q==null->"Finding location"
             now()-elapsed>30000->"Last known position"
             dest!=null && meters!=null && meters<=8->"Near destination · "+meters+" m"
@@ -260,7 +261,14 @@ class MainActivity:Activity(),LocationListener,SensorEventListener {
             relative!!.quality=="initializing"->"Relative tracking initializing"
             else->"Relative flow "+relative!!.features+" points · scale unknown"
         }
-        visualLine.text=search+"\n"+(if(scanning)"Matching · "+((now()-scanStarted)/1000)+"s" else visualStatus)+"\n"+tracking
+        val serverReport=visual?.let{result->
+            val values=ArrayList<String>()
+            result.searchRadiusM?.let{values.add("R="+it.roundToInt()+" m")}
+            result.candidateCount?.let{values.add(it.toString()+" candidates")}
+            if(result.algorithmsExecuted.isNotEmpty())values.add(result.algorithmsExecuted.joinToString(" + "))
+            if(values.isEmpty())"" else "\nLast result · "+values.joinToString(" · ")
+        }.orEmpty()
+        visualLine.text=search+"\n"+(if(scanning)"Matching · "+((now()-scanStarted)/1000)+"s" else visualStatus)+serverReport+"\n"+tracking
         drawArrow()
     }
     private fun maneuver(q:Point):String?{
@@ -375,7 +383,8 @@ class MainActivity:Activity(),LocationListener,SensorEventListener {
     private fun visualDetails(){
         val result=visual
         val text=if(result==null)visualStatus else buildString{
-            append(result.summary)
+            append(result.decision.name).append("\n").append(result.summary)
+            append("\nAlgorithms executed: ").append(if(result.algorithmsExecuted.isEmpty())"Not reported by server" else result.algorithmsExecuted.joinToString(", "))
             result.landmarkId?.let{append("\nLandmark: ").append(it)}
             result.vicinity?.let{append("\nReference vicinity: ").append(String.format(Locale.US,"%.6f, %.6f",it.lat,it.lon))}
             result.uncertaintyM?.let{append("\nEstimated vicinity uncertainty: ±").append(it.roundToInt()).append(" m")}

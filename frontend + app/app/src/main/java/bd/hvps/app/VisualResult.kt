@@ -15,7 +15,8 @@ data class VisualResult(
     val uncertaintyM: Double?,
     val candidateCount: Int?,
     val searchRadiusM: Double?,
-    val summary: String
+    val summary: String,
+    val algorithmsExecuted: List<String> = emptyList()
 ) {
     companion object {
         @JvmStatic fun radius(accuracyM: Double?): Double =
@@ -49,6 +50,21 @@ data class VisualResult(
                 searchRadiusM?.takeIf { it.isFinite() && it >= 0 }, summary)
         }
 
+        private fun executedAlgorithms(json: JSONObject): List<String> {
+            val values = json.optJSONArray("algorithmsExecuted") ?: return emptyList()
+            val names = ArrayList<String>()
+            for (i in 0 until minOf(values.length(), 12)) {
+                val item = values.opt(i)
+                val name = when (item) {
+                    is String -> item
+                    is JSONObject -> if (item.optBoolean("executed", false)) item.optString("name") else ""
+                    else -> ""
+                }.trim().take(64)
+                if (name.isNotBlank() && name !in names) names.add(name)
+            }
+            return names
+        }
+
         @JvmStatic fun parse(json: JSONObject): VisualResult {
             val diagnostics = json.optJSONObject("retrieval") ?: json.optJSONObject("diagnostics")
             fun number(key: String): Double? {
@@ -64,7 +80,7 @@ data class VisualResult(
                 json.optDouble("lat", Double.NaN), json.optDouble("lon", Double.NaN), number("uncertaintyM"),
                 number("candidateCount")?.toInt(),
                 number("searchRadiusM") ?: number("radiusM") ?: number("calculatedRadiusM")
-            )
+            ).copy(algorithmsExecuted = executedAlgorithms(json))
         }
     }
 }
