@@ -454,7 +454,11 @@ class MainActivity:Activity(),LocationListener,SensorEventListener {
         destinationDetail.text=when{
             destination==null->if(full)"Hold the map to place a pin" else "Open the map to plan your walk"
             fix==null->"Waiting for GPS position"
-            else->(if(route.isEmpty() || next>=route.size)"Direct bearing (no street path)" else "Walking route")+" · "+meters+" m"
+            route.isEmpty() || next>=route.size->"Direct bearing (no street path) · "+meters+" m"
+            else->{
+                val mins=maxOf(1,((meters?:0)/80.0).roundToInt())
+                "Walking route · "+meters+" m · ~"+mins+" min"
+            }
         }
         navAction.text=if(destination==null)"Map" else if(navigating)"Pause" else "Start"
         val newHeading=heading?.takeIf{now()-headingAt<3000}
@@ -475,10 +479,52 @@ class MainActivity:Activity(),LocationListener,SensorEventListener {
         val d=destination
         lastRouteAt=now()
         lastRouteOrigin=q
-        route=if(q!=null && d!=null)map.graph?.route(q,d)?:emptyList() else emptyList()
-        next=if(q!=null)Guidance.advance(q,route,0,accuracy) else 0
+        val local=if(q!=null && d!=null)map.graph?.route(q,d)?:emptyList() else emptyList()
+        if(local.isNotEmpty()){
+            route=local
+            next=if(q!=null)Guidance.advance(q,route,0,accuracy) else 0
+            map.route=route
+            map.invalidate()
+            DebugLog.add("ROUTE","Offline OSM graph route: ${route.size} pts")
+            return
+        }
+        route=emptyList()
+        next=0
         map.route=route
         map.invalidate()
+        if(q!=null && d!=null){
+            DebugLog.add("ROUTE","Offline graph unavailable/disconnected; requesting OSRM pedestrian route")
+            dataWorker.execute{
+                try{
+                    val url="https://router.project-osrm.org/route/v1/foot/${q.lon},${q.lat};${d.lon},${d.lat}?overview=full&geometries=geojson"
+                    val conn=java.net.URL(url).openConnection() as java.net.HttpURLConnection
+                    conn.setRequestProperty("User-Agent","HVPS-Pilot/0.1 (bd.hvps.app; Android)")
+                    conn.connectTimeout=5000;conn.readTimeout=6000
+                    val code=conn.responseCode
+                    val body=conn.inputStream.bufferedReader().readText()
+                    conn.disconnect()
+                    val json=JSONObject(body)
+                    val coords=json.getJSONArray("routes").getJSONObject(0).getJSONObject("geometry").getJSONArray("coordinates")
+                    val pts=ArrayList<Point>(coords.length())
+                    for(i in 0 until coords.length()){
+                        val c=coords.getJSONArray(i)
+                        pts.add(Point(c.getDouble(1),c.getDouble(0)))
+                    }
+                    runOnUiThread{
+                        if(!isDestroyed && destination==d && pts.isNotEmpty()){
+                            route=pts
+                            next=Guidance.advance(q,route,0,accuracy)
+                            map.route=route
+                            map.invalidate()
+                            render()
+                            DebugLog.add("ROUTE","OSRM pedestrian route: ${pts.size} pts (HTTP $code)")
+                        }
+                    }
+                }catch(e:Exception){
+                    DebugLog.error("ROUTE","OSRM pedestrian routing failed",e)
+                }
+            }
+        }
     }
 
     private fun clearDestination(){
@@ -514,6 +560,7 @@ class MainActivity:Activity(),LocationListener,SensorEventListener {
             "Look up landmark address" to {lookup()},
             "Localization settings" to {localizationSettings()},
             "Last visual result" to {visualDetails()},
+            "Debug Console" to {debugConsole()},
             "Backend address" to {configureBackend()},
             (if(prefs.contains("pendingRevoke"))"Retry link revocation" else if(share==null)"Start live sharing" else "Manage live sharing") to {sharing()},
             (if(lowPower)"Low power · on" else "Low power · off") to {lowPower=!lowPower;prefs.edit().putBoolean("lowPower",lowPower).apply();listen();camera?.frameIntervalMs=if(lowPower)350 else 150;speak(if(lowPower)"Low power enabled" else "Standard performance")},
@@ -527,6 +574,33 @@ class MainActivity:Activity(),LocationListener,SensorEventListener {
             "Restart relative tracking" to {trackingGeneration++;relative=null;speak("Relative tracking restarted. Point at a textured view.")},
             "Compass guidance" to {speak("Move phone in a figure eight away from metal")})
         AlertDialog.Builder(this).setTitle("Navigation menu").setItems(actions.keys.toTypedArray()){_,i->actions.values.elementAt(i)()}.show()
+    }
+    private fun debugConsole(){
+        val text=TextView(this).apply{
+            text=DebugLog.allText()
+            textSize=11f
+            typeface=Typeface.MONOSPACE
+            setTextIsSelectable(true)
+            setPadding(dp(14),dp(10),dp(14),dp(10))
+        }
+        val scroll=ScrollView(this).apply{addView(text)}
+        AlertDialog.Builder(this).setTitle("HVPS Debug Console")
+            .setView(scroll)
+            .setPositiveButton("Copy"){_,_->
+                val cm=getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                cm.setPrimaryClip(android.content.ClipData.newPlainText("HVPS Debug Logs",DebugLog.allText()))
+                speak("Debug logs copied")
+            }
+            .setNeutralButton("Export"){_,_->
+                val intent=Intent(Intent.ACTION_SEND).apply{
+                    type="text/plain"
+                    putExtra(Intent.EXTRA_SUBJECT,"HVPS Debug Logs")
+                    putExtra(Intent.EXTRA_TEXT,DebugLog.allText())
+                }
+                startActivity(Intent.createChooser(intent,"Export Debug Logs"))
+            }
+            .setNegativeButton("Clear"){_,_->DebugLog.clear();speak("Debug logs cleared")}
+            .show()
     }
     private fun configureBackend(){
         input("Backend address","HTTPS origin or private LAN http://host:port",prefs.getString("api","").orEmpty()){value->
@@ -760,6 +834,7 @@ class MainActivity:Activity(),LocationListener,SensorEventListener {
                                     if(now()-capturedAt>30000)visualStatus+=" · old capture"
                                 }.onFailure{recognitionNeedsRetry=true;visualStatus="Invalid recognition response";speak(visualStatus)}
                             }.onFailure{e->
+                                DebugLog.error("SCAN","Localization failed",e)
                                 recognitionNeedsRetry=true
                                 visualStatus=if(e is ServiceException)e.message.orEmpty() else "Backend unavailable. Check the connection and retry."
                                 speak(visualStatus)

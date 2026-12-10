@@ -357,17 +357,20 @@ export function createServer(options = {}) {
         requestId = String(form.get("requestId") ?? "").trim();
         const file = form.get("image");
         if (!requestId || !file || typeof file.arrayBuffer !== "function") {
-          return sendJson(res, 400, { requestId, status: "invalid_input" });
+          console.error(`[localize] 400 invalid_input: missing requestId or image (requestId=${requestId})`);
+          return sendJson(res, 400, { requestId, status: "invalid_input", reason: "missing_request_id_or_image" });
         }
 
         const buf = Buffer.from(await file.arrayBuffer());
         if (buf.length === 0 || buf.length > MAX_IMAGE_BYTES) {
-          return sendJson(res, 400, { requestId, status: "invalid_input" });
+          console.error(`[localize] 400 invalid_input: image size ${buf.length} (limit ${MAX_IMAGE_BYTES})`);
+          return sendJson(res, 400, { requestId, status: "invalid_input", reason: "image_size_out_of_bounds" });
         }
 
         // Verify JPEG magic bytes (FF D8 FF)
         if (buf.length < 3 || buf[0] !== 0xff || buf[1] !== 0xd8 || buf[2] !== 0xff) {
-          return sendJson(res, 400, { requestId, status: "invalid_input" });
+          console.error(`[localize] 400 invalid_input: invalid JPEG magic bytes`);
+          return sendJson(res, 400, { requestId, status: "invalid_input", reason: "invalid_jpeg_magic" });
         }
 
         let lat = null;

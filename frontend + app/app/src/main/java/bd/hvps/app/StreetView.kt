@@ -80,8 +80,7 @@ class StreetView(context:Context):View(context){
             }
             val sc=Canvas(staticCache!!)
             sc.drawColor(0xff13232e.toInt())
-            val saved=rb?.contains(center)==true
-            var visible=if(saved)false else tiles.draw(sc,center,scale/d,width,height)
+            var visible=tiles.draw(sc,center,scale/d,width,height)
             g?.ways?.forEach{way->
                 val points=way.nodes.mapNotNull{g.points[it]}
                 if(points.isNotEmpty()){
@@ -112,8 +111,8 @@ class StreetView(context:Context):View(context){
         }
         c.drawBitmap(staticCache!!,0f,0f,null)
         downloadBounds?.let{bounds(c,it,0xffffc174.toInt())}
-        line(c,route.asSequence(),0xff14202a.toInt(),7f)
-        line(c,route.asSequence(),0xff64f4dd.toInt(),4f)
+        line(c,route.asSequence(),0xff1a53b0.toInt(),7f)
+        line(c,route.asSequence(),0xff4285f4.toInt(),4.5f)
 
         landmark?.let{p->
             landmarkUncertainty?.let{uncertainty->
