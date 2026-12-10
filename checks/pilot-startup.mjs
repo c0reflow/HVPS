@@ -19,7 +19,13 @@ test('pilot launcher starts with an empty survey and serves Android contracts', 
   const jpeg=await readFile(new URL('../backend/data/fixtures/queries/l01_query.jpg',import.meta.url));
   const form=new FormData();form.set('requestId','pilot-empty');form.set('image',new Blob([jpeg],{type:'image/jpeg'}),'scan.jpg');
   const scan=await (await fetch(base+'/v1/localize',{method:'POST',body:form})).json();
-  assert.deepEqual(scan,{requestId:'pilot-empty',status:'no_match'});
+  assert.equal(scan.requestId,'pilot-empty');
+  assert.equal(scan.status,'no_match');
+  assert.equal(scan.decisionState,'INSUFFICIENT_REFERENCE_DATA');
+  assert.equal(scan.candidateCount,0);
+  assert.deepEqual(scan.algorithmsExecuted,[]);
+  assert.equal(scan.lat,undefined);
+  assert.equal(scan.lon,undefined);
   const session=await (await fetch(base+'/v1/shares',{method:'POST',body:'{}',headers:{'Content-Type':'application/json'}})).json();
   const endpoint=base+'/v1/shares/'+session.id;
   const headers={'Content-Type':'application/json',Authorization:'Bearer '+session.writeToken};
