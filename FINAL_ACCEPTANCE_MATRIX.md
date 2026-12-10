@@ -7,7 +7,7 @@ Host verification does not imply physical-device acceptance.
 | Worker correlation, timeout/crash recovery, stale-output rejection, stderr, cancellation isolation | VERIFIED | Eight safety checks passed after readiness fix, including startup deadline regressions. |
 | Five localization decisions | VERIFIED on synthetic HTTP fixtures | All five passed in integrated review; final rerun recorded in report. |
 | Empty cache / manual geographic boundary | VERIFIED | Three Python regressions passed. |
-| MixVPR / XFeat production execution | VERIFIED at prior approved runtime | Current final-runtime verification recorded in report. |
+| MixVPR / XFeat production execution | VERIFIED final runtime | Actual HTTP regional XFeat 3450ms and global MixVPR 1207ms. |
 | GPS-only routing and archive integrity | VERIFIED host logic | Phone route and network download need acceptance. |
 | Camera / permissions / GPS / heading | IMPLEMENTED_BUT_UNVERIFIED on device | Build alone is insufficient. |
 | HUD / minimap / full map / destination / online search | IMPLEMENTED_BUT_UNVERIFIED on device | No real screenshots or touch acceptance. |

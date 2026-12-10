@@ -1,3 +1,5 @@
+> Historical log. Current verified status is in [FINAL_RELEASE_REPORT.md](FINAL_RELEASE_REPORT.md).
+
 # HVPS 0.1.2 pre-merge review
 
 Review target is Antigravity commit 7ba25ac58d58efe8a112908ed765fb098427d2de. It was tested from an isolated Git archive, outside both active worktrees, using the existing Python environment. It has not been merged because the worker correctness gate failed. Version 0.1.2 has not been built or released.

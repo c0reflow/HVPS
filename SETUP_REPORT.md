@@ -1,3 +1,5 @@
+> Historical log. Current verified status is in [FINAL_RELEASE_REPORT.md](FINAL_RELEASE_REPORT.md).
+
 # HVPS Phase 0
 The worktrees share a local repository cloned from A:\HVPS at ae3c4f0. The source repository was clean and its existing history and tracked files were preserved. Changes are local.
 
@@ -22,7 +24,7 @@ Set-Location 'android'
 The SDK AAPT2 override uses the installed binary because the corresponding Maven executable is absent from the offline cache. Sandbox verification uses the cached Gradle 8.13 executable, a writable temporary Gradle home and the original modules cache in read-only mode. APK output is app/build/outputs/apk/debug/app-debug.apk.
 
 ## Antigravity launch
-Open the Antigravity worktree as a folder in Antigravity IDE. Enter: ‚ÄúRead ANTIGRAVITY_START.md, acknowledge C-001 and wait for my explicit feature-start instruction.‚Äù For authorized development, enter: ‚ÄúStart the backend tasks in ANTIGRAVITY_START.md.‚Äù
+Open the Antigravity worktree as a folder in Antigravity IDE. Enter: ìRead ANTIGRAVITY_START.md, acknowledge C-001 and wait for my explicit feature-start instruction.î For authorized development, enter: ìStart the backend tasks in ANTIGRAVITY_START.md.î
 
 ## Verification result
 READY_FOR_DEVELOPMENT. Offline assembleDebug passed in 85 seconds. Android SDK apksigner verified the APK signature. SHA-256: F0242828F3A0ABEE7F65E5C0635128EA04B126B329C4C008F3951063094D86B0.
