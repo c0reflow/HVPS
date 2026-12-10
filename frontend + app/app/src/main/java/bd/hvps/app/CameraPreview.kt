@@ -46,6 +46,15 @@ class CameraPreview(
                 .minByOrNull { abs(it.width.toDouble() / it.height - 4.0 / 3) }
                 ?: p.supportedPreviewSizes.minBy { it.width }
             p.setPreviewSize(preview.width, preview.height)
+            val parentView=parent as? android.view.View
+            val frameWidth=parentView?.width?:width
+            val frameHeight=parentView?.height?:height
+            if(frameWidth>0 && frameHeight>0){
+                val ratio=if(info.orientation%180==0)preview.width.toFloat()/preview.height else preview.height.toFloat()/preview.width
+                val croppedWidth=maxOf(frameWidth,(frameHeight*ratio).toInt())
+                val croppedHeight=maxOf(frameHeight,(frameWidth/ratio).toInt())
+                layoutParams=android.widget.FrameLayout.LayoutParams(croppedWidth,croppedHeight,android.view.Gravity.CENTER)
+            }
             if (p.supportedFocusModes?.contains(Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE) == true)
                 p.focusMode = Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE
             cam.parameters = p

@@ -20,7 +20,8 @@ data class VisualResult(
     val unavailableModels: List<String> = emptyList(),
     val rejectionReason: String? = null,
     val latencyMs: Double? = null,
-    val label: String? = null
+    val label: String? = null,
+    val isFixture: Boolean = false
 ) {
     companion object {
         @JvmStatic fun radius(accuracyM: Double?): Double =
@@ -92,7 +93,8 @@ data class VisualResult(
                 },
                 rejectionReason = json.optString("rejectionReason").takeIf { it.isNotBlank() }?.take(160),
                 latencyMs = number("latencyMs"),
-                label = json.optString("label").takeIf { it.isNotBlank() }?.take(160)
+                label = json.optString("label").takeIf { it.isNotBlank() }?.take(160),
+                isFixture = json.optBoolean("isFixture", false)
             )
         }
     }

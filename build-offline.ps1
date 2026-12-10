@@ -20,6 +20,17 @@ $build = Join-Path $project 'build'
 $javaOutput = Join-Path $build 'offline-java'
 $kotlinOutput = Join-Path $project 'app\build\tmp\kotlin-classes\debug'
 New-Item -ItemType Directory -Force $javaOutput, $kotlinOutput | Out-Null
+# Remove stale compiler products after Java/Kotlin source moves. APKs and caches remain intact.
+foreach ($output in @($javaOutput, $kotlinOutput)) {
+    $resolvedOutput = (Resolve-Path -LiteralPath $output).Path
+    $resolvedProject = (Resolve-Path -LiteralPath $project).Path
+    if (!$resolvedOutput.StartsWith($resolvedProject + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
+        throw 'Compiler output escaped the Android project'
+    }
+    Get-ChildItem -LiteralPath $resolvedOutput -Recurse -File |
+        Where-Object { $_.Extension -in '.class', '.kotlin_module' } |
+        ForEach-Object { Remove-Item -LiteralPath $_.FullName }
+}
 $sourceRoot = Join-Path $project 'app\src\main\java'
 $javaSources = @(Get-ChildItem $sourceRoot -Filter '*.java' -Recurse | ForEach-Object FullName)
 & "$env:JAVA_HOME\bin\javac.exe" --release 8 -d $javaOutput @javaSources
