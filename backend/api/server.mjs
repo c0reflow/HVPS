@@ -1,0 +1,388 @@
+import http from "node:http";
+import { execFile } from "node:child_process";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import fsp from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { Readable } from "node:stream";
+import { fileURLToPath } from "node:url";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const BACKEND_ROOT = path.resolve(__dirname, "..");
+
+const DEFAULT_MANIFEST = path.join(BACKEND_ROOT, "data", "fixtures", "manifest.json");
+const DEFAULT_CACHE = path.join(BACKEND_ROOT, "data", "fixtures", "descriptors_cache.npz");
+const DEFAULT_PYTHON = process.platform === "win32"
+  ? path.join(BACKEND_ROOT, ".venv", "Scripts", "python.exe")
+  : path.join(BACKEND_ROOT, ".venv", "bin", "python");
+
+const MAX_IMAGE_BYTES = 2 * 1024 * 1024;
+const WORKER_TIMEOUT_MS = 5000;
+const SHARE_TTL_MS = 30 * 60 * 1000;
+const VALID_SOURCES = new Set(["gps", "visual_vicinity", "dead_reckoning"]);
+
+function haversineM(lat1, lon1, lat2, lon2) {
+  const r = 6371000;
+  const p1 = (lat1 * Math.PI) / 180;
+  const p2 = (lat2 * Math.PI) / 180;
+  const dp = ((lat2 - lat1) * Math.PI) / 180;
+  const dl = ((lon2 - lon1) * Math.PI) / 180;
+  const a = Math.sin(dp / 2) ** 2 + Math.cos(p1) * Math.cos(p2) * Math.sin(dl / 2) ** 2;
+  return 2 * r * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+function isValidCoord(lat, lon) {
+  return Number.isFinite(lat) && Number.isFinite(lon) && lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180;
+}
+
+function sendJson(res, status, payload) {
+  const body = JSON.stringify(payload);
+  res.writeHead(status, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Content-Length": Buffer.byteLength(body),
+  });
+  res.end(body);
+}
+
+function sendHtml(res, status, html) {
+  res.writeHead(status, {
+    "Content-Type": "text/html; charset=utf-8",
+    "Content-Length": Buffer.byteLength(html),
+  });
+  res.end(html);
+}
+
+function loadLandmarks(manifestPath) {
+  if (!fs.existsSync(manifestPath)) return [];
+  const raw = JSON.parse(fs.readFileSync(manifestPath, "utf-8"));
+  return Array.isArray(raw) ? raw : raw.landmarks ?? [];
+}
+
+function renderViewerHtml(viewerToken) {
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>HVPS Live Location</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 520px; margin: 2rem auto; padding: 0 1rem; color: #111; }
+    .card { border: 1px solid #ddd; border-radius: 8px; padding: 1rem; background: #fafafa; }
+    .muted { color: #666; font-size: 0.9rem; }
+    code { background: #eee; padding: 0.15rem 0.35rem; border-radius: 4px; }
+  </style>
+</head>
+<body>
+  <h2>HVPS Live Location</h2>
+  <div id="status" class="card">Loading…</div>
+  <script>
+    const token = ${JSON.stringify(viewerToken)};
+    const el = document.getElementById("status");
+    async function refresh() {
+      try {
+        const r = await fetch("/v1/view/" + encodeURIComponent(token) + "?format=json", {
+          headers: { "Accept": "application/json" }
+        });
+        if (!r.ok) {
+          el.innerHTML = "<strong>Session unavailable</strong><p class='muted'>Expired or revoked.</p>";
+          return;
+        }
+        const data = await r.json();
+        if (!data.position) {
+          el.innerHTML = "<strong>Waiting for first location fix…</strong><p class='muted'>Expires: " + data.expiresAt + "</p>";
+          return;
+        }
+        const p = data.position;
+        el.innerHTML =
+          "<div><strong>Coordinates:</strong> <code>" + p.lat.toFixed(6) + ", " + p.lon.toFixed(6) + "</code></div>" +
+          "<div><strong>Source:</strong> " + p.source + "</div>" +
+          "<div><strong>Accuracy:</strong> " + (p.accuracyMeters ?? "n/a") + " m</div>" +
+          "<div><strong>Updated:</strong> " + p.timestamp + "</div>" +
+          "<p class='muted'>Expires: " + data.expiresAt + "</p>";
+      } catch (e) {
+        el.textContent = "Connection error.";
+      }
+    }
+    refresh();
+    setInterval(refresh, 3000);
+  </script>
+</body>
+</html>`;
+}
+
+export function createServer(options = {}) {
+  const manifestPath = options.manifestPath ?? DEFAULT_MANIFEST;
+  const cachePath = options.cachePath ?? DEFAULT_CACHE;
+  const pythonBin = options.pythonBin ?? DEFAULT_PYTHON;
+  const matcherScript = path.join(BACKEND_ROOT, "vision", "matcher.py");
+  const shareTtlMs = options.shareTtlMs ?? SHARE_TTL_MS;
+  const workerTimeoutMs = options.workerTimeoutMs ?? WORKER_TIMEOUT_MS;
+
+  const landmarks = loadLandmarks(manifestPath);
+  const shares = new Map();
+
+  function getActiveShareById(id) {
+    const share = shares.get(id);
+    if (!share || share.revoked || Date.now() > share.expiresAtMs) return null;
+    return share;
+  }
+
+  function getActiveShareByViewer(viewerToken) {
+    for (const share of shares.values()) {
+      if (share.viewerToken === viewerToken) {
+        if (share.revoked || Date.now() > share.expiresAtMs) return null;
+        return share;
+      }
+    }
+    return null;
+  }
+
+  async function readJsonBody(req) {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const text = Buffer.concat(chunks).toString("utf-8");
+    return JSON.parse(text);
+  }
+
+  function runMatcher(imagePath, lat, lon, accuracyM) {
+    return new Promise((resolve, reject) => {
+      const args = [
+        matcherScript,
+        "--image", imagePath,
+        "--manifest", manifestPath,
+        "--cache", cachePath,
+      ];
+      if (lat !== null && lon !== null) {
+        args.push("--lat", String(lat), "--lon", String(lon));
+        if (accuracyM !== null) args.push("--accuracy", String(accuracyM));
+      }
+      execFile(pythonBin, args, { timeout: workerTimeoutMs }, (err, stdout, stderr) => {
+        if (err) {
+          if (err.killed || err.signal === "SIGTERM") {
+            return reject(Object.assign(new Error("timeout"), { code: "TIMEOUT" }));
+          }
+          return reject(new Error(stderr || err.message));
+        }
+        try {
+          resolve(JSON.parse(stdout.trim()));
+        } catch (parseErr) {
+          reject(parseErr);
+        }
+      });
+    });
+  }
+
+  const server = http.createServer(async (req, res) => {
+    const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "localhost"}`);
+    const pathname = url.pathname;
+
+    if (req.method === "GET" && pathname === "/health") {
+      return sendJson(res, 200, { status: "ok", timestamp: new Date().toISOString() });
+    }
+
+    if (req.method === "POST" && pathname === "/v1/localize") {
+      let requestId = "";
+      let tempFile = null;
+      try {
+        const webReq = new Request(url.toString(), {
+          method: "POST",
+          headers: req.headers,
+          body: Readable.toWeb(req),
+          duplex: "half",
+        });
+        const form = await webReq.formData();
+        requestId = String(form.get("requestId") ?? "").trim();
+        const file = form.get("image");
+        if (!requestId || !file || typeof file.arrayBuffer !== "function") {
+          return sendJson(res, 400, { requestId, status: "invalid_input" });
+        }
+
+        const buf = Buffer.from(await file.arrayBuffer());
+        if (buf.length === 0 || buf.length > MAX_IMAGE_BYTES) {
+          return sendJson(res, 400, { requestId, status: "invalid_input" });
+        }
+
+        // Verify JPEG magic bytes (FF D8 FF)
+        if (buf.length < 3 || buf[0] !== 0xff || buf[1] !== 0xd8 || buf[2] !== 0xff) {
+          return sendJson(res, 400, { requestId, status: "invalid_input" });
+        }
+
+        let lat = null;
+        let lon = null;
+        let accuracyM = null;
+        const rawLat = form.get("lat");
+        const rawLon = form.get("lon");
+        const rawAcc = form.get("accuracyM");
+        if (rawLat !== null || rawLon !== null) {
+          lat = Number(rawLat);
+          lon = Number(rawLon);
+          if (!isValidCoord(lat, lon)) {
+            return sendJson(res, 400, { requestId, status: "invalid_input" });
+          }
+        }
+        if (rawAcc !== null) {
+          accuracyM = Number(rawAcc);
+          if (!Number.isFinite(accuracyM) || accuracyM < 0) {
+            return sendJson(res, 400, { requestId, status: "invalid_input" });
+          }
+        }
+
+        tempFile = path.join(os.tmpdir(), `hvps-${crypto.randomUUID()}.jpg`);
+        await fsp.writeFile(tempFile, buf);
+
+        const result = await runMatcher(tempFile, lat, lon, accuracyM);
+        if (result.status === "ok") {
+          return sendJson(res, 200, { requestId, ...result });
+        }
+        if (result.status === "invalid_input") {
+          return sendJson(res, 400, { requestId, status: "invalid_input" });
+        }
+        return sendJson(res, 200, { requestId, status: "no_match" });
+      } catch (err) {
+        if (err?.code === "TIMEOUT") {
+          return sendJson(res, 504, { requestId, status: "timeout" });
+        }
+        return sendJson(res, 400, { requestId, status: "invalid_input" });
+      } finally {
+        if (tempFile) {
+          await fsp.unlink(tempFile).catch(() => {});
+        }
+      }
+    }
+
+    if (req.method === "GET" && pathname === "/v1/address") {
+      const lat = Number(url.searchParams.get("lat"));
+      const lon = Number(url.searchParams.get("lon"));
+      if (!url.searchParams.has("lat") || !url.searchParams.has("lon") || !isValidCoord(lat, lon)) {
+        return sendJson(res, 400, { status: "invalid_input" });
+      }
+      let best = null;
+      let bestDist = Infinity;
+      for (const lm of landmarks) {
+        const dist = haversineM(lat, lon, Number(lm.lat), Number(lm.lon));
+        const radius = Math.max(Number(lm.uncertaintyM ?? 15), 30);
+        if (dist <= radius && dist < bestDist) {
+          bestDist = dist;
+          best = lm;
+        }
+      }
+      if (!best) {
+        return sendJson(res, 200, { status: "unknown" });
+      }
+      return sendJson(res, 200, {
+        status: "ok",
+        label: String(best.label ?? best.id),
+        landmarkId: String(best.id),
+        approximate: true,
+      });
+    }
+
+    if (req.method === "POST" && pathname === "/v1/shares") {
+      const id = crypto.randomUUID();
+      const writeToken = crypto.randomBytes(24).toString("hex");
+      const viewerToken = crypto.randomBytes(16).toString("hex");
+      const expiresAtMs = Date.now() + shareTtlMs;
+      const expiresAt = new Date(expiresAtMs).toISOString();
+      const host = req.headers.host ?? "localhost:8080";
+      const viewerUrl = `http://${host}/v1/view/${viewerToken}`;
+      shares.set(id, {
+        id,
+        writeToken,
+        viewerToken,
+        expiresAt,
+        expiresAtMs,
+        revoked: false,
+        position: null,
+      });
+      return sendJson(res, 201, { id, writeToken, viewerToken, viewerUrl, expiresAt });
+    }
+
+    const posMatch = pathname.match(/^\/v1\/shares\/([^/]+)\/position$/);
+    if (req.method === "PUT" && posMatch) {
+      const share = getActiveShareById(posMatch[1]);
+      if (!share) {
+        res.writeHead(404);
+        return res.end();
+      }
+      const auth = req.headers.authorization ?? "";
+      if (auth !== `Bearer ${share.writeToken}`) {
+        res.writeHead(401);
+        return res.end();
+      }
+      try {
+        const body = await readJsonBody(req);
+        const { lat, lon, accuracyMeters, source, timestamp } = body;
+        if (
+          !isValidCoord(Number(lat), Number(lon)) ||
+          (accuracyMeters !== null && (!Number.isFinite(Number(accuracyMeters)) || Number(accuracyMeters) < 0)) ||
+          !VALID_SOURCES.has(source) ||
+          typeof timestamp !== "string" ||
+          !timestamp
+        ) {
+          return sendJson(res, 400, { status: "invalid_input" });
+        }
+        share.position = {
+          lat: Number(lat),
+          lon: Number(lon),
+          accuracyMeters: accuracyMeters === null ? null : Number(accuracyMeters),
+          source,
+          timestamp,
+        };
+        res.writeHead(204);
+        return res.end();
+      } catch {
+        return sendJson(res, 400, { status: "invalid_input" });
+      }
+    }
+
+    const delMatch = pathname.match(/^\/v1\/shares\/([^/]+)$/);
+    if (req.method === "DELETE" && delMatch) {
+      const share = getActiveShareById(delMatch[1]);
+      if (!share) {
+        res.writeHead(404);
+        return res.end();
+      }
+      const auth = req.headers.authorization ?? "";
+      if (auth !== `Bearer ${share.writeToken}`) {
+        res.writeHead(401);
+        return res.end();
+      }
+      share.revoked = true;
+      res.writeHead(204);
+      return res.end();
+    }
+
+    const viewMatch = pathname.match(/^\/v1\/view\/([^/]+)$/);
+    if (req.method === "GET" && viewMatch) {
+      const share = getActiveShareByViewer(viewMatch[1]);
+      if (!share) {
+        res.writeHead(404);
+        return res.end();
+      }
+      const format = url.searchParams.get("format");
+      const accept = req.headers.accept ?? "";
+      if (format !== "json" && accept.includes("text/html")) {
+        return sendHtml(res, 200, renderViewerHtml(share.viewerToken));
+      }
+      return sendJson(res, 200, {
+        position: share.position,
+        expiresAt: share.expiresAt,
+      });
+    }
+
+    res.writeHead(404);
+    res.end();
+  });
+
+  return server;
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const port = Number(process.env.PORT ?? 8080);
+  const host = process.env.HOST ?? "0.0.0.0";
+  const server = createServer();
+  server.listen(port, host, () => {
+    console.log(`HVPS backend listening on http://${host}:${port}`);
+  });
+}

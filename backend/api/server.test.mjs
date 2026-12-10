@@ -1,0 +1,170 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { createServer } from "./server.mjs";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const FIXTURES = path.resolve(__dirname, "..", "data", "fixtures");
+
+async function startTestServer(options = {}) {
+  const server = createServer(options);
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const addr = server.address();
+  return {
+    baseUrl: `http://127.0.0.1:${addr.port}`,
+    close: () => new Promise((resolve) => server.close(resolve)),
+  };
+}
+
+test("HVPS backend integration suite", async (t) => {
+  const { baseUrl, close } = await startTestServer();
+  t.after(close);
+
+  await t.test("GET /health returns ok", async () => {
+    const res = await fetch(`${baseUrl}/health`);
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.status, "ok");
+    assert.ok(body.timestamp);
+  });
+
+  await t.test("POST /v1/localize matches held-out query image", async () => {
+    const imgBytes = fs.readFileSync(path.join(FIXTURES, "queries", "l01_query.jpg"));
+    const form = new FormData();
+    form.set("requestId", "req-match-1");
+    form.set("lat", "23.73015");
+    form.set("lon", "90.42015");
+    form.set("accuracyM", "15");
+    form.set("image", new Blob([imgBytes], { type: "image/jpeg" }), "l01_query.jpg");
+
+    const res = await fetch(`${baseUrl}/v1/localize`, { method: "POST", body: form });
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.requestId, "req-match-1");
+    assert.equal(body.status, "ok");
+    assert.equal(body.source, "visual_vicinity");
+    assert.equal(body.landmarkId, "L01");
+    assert.ok(body.inliers >= 12);
+  });
+
+  await t.test("POST /v1/localize rejects unrelated image", async () => {
+    const imgBytes = fs.readFileSync(path.join(FIXTURES, "queries", "unrelated.jpg"));
+    const form = new FormData();
+    form.set("requestId", "req-nomatch-1");
+    form.set("image", new Blob([imgBytes], { type: "image/jpeg" }), "unrelated.jpg");
+
+    const res = await fetch(`${baseUrl}/v1/localize`, { method: "POST", body: form });
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.requestId, "req-nomatch-1");
+    assert.equal(body.status, "no_match");
+    assert.equal(body.lat, undefined);
+  });
+
+  await t.test("POST /v1/localize rejects invalid input", async () => {
+    const form = new FormData();
+    form.set("requestId", "req-bad-1");
+    form.set("image", new Blob([Buffer.from("not-a-jpeg")], { type: "image/jpeg" }), "bad.jpg");
+
+    const res = await fetch(`${baseUrl}/v1/localize`, { method: "POST", body: form });
+    assert.equal(res.status, 400);
+    const body = await res.json();
+    assert.equal(body.status, "invalid_input");
+  });
+
+  await t.test("GET /v1/address resolves known coordinate and unknown outside coverage", async () => {
+    const okRes = await fetch(`${baseUrl}/v1/address?lat=23.7301&lon=90.4201`);
+    assert.equal(okRes.status, 200);
+    const okBody = await okRes.json();
+    assert.equal(okBody.status, "ok");
+    assert.equal(okBody.landmarkId, "L01");
+    assert.equal(okBody.approximate, true);
+
+    const unkRes = await fetch(`${baseUrl}/v1/address?lat=0&lon=0`);
+    assert.equal(unkRes.status, 200);
+    assert.deepEqual(await unkRes.json(), { status: "unknown" });
+
+    const badRes = await fetch(`${baseUrl}/v1/address?lat=999&lon=0`);
+    assert.equal(badRes.status, 400);
+  });
+
+  await t.test("Share lifecycle: create, update, view HTML/JSON, revoke", async () => {
+    const createRes = await fetch(`${baseUrl}/v1/shares`, { method: "POST" });
+    assert.equal(createRes.status, 201);
+    const share = await createRes.json();
+    assert.ok(share.id && share.writeToken && share.viewerToken && share.expiresAt);
+
+    const initialView = await fetch(`${baseUrl}/v1/view/${share.viewerToken}`, {
+      headers: { Accept: "application/json" },
+    });
+    assert.equal(initialView.status, 200);
+    assert.equal((await initialView.json()).position, null);
+
+    const htmlView = await fetch(`${baseUrl}/v1/view/${share.viewerToken}`, {
+      headers: { Accept: "text/html" },
+    });
+    assert.equal(htmlView.status, 200);
+    assert.match(await htmlView.text(), /HVPS Live Location/);
+
+    const putRes = await fetch(`${baseUrl}/v1/shares/${share.id}/position`, {
+      method: "PUT",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${share.writeToken}`,
+      },
+      body: JSON.stringify({
+        lat: 23.7302,
+        lon: 90.4202,
+        accuracyMeters: 10,
+        source: "visual_vicinity",
+        timestamp: new Date().toISOString(),
+      }),
+    });
+    assert.equal(putRes.status, 204);
+
+    const updatedView = await fetch(`${baseUrl}/v1/view/${share.viewerToken}`, {
+      headers: { Accept: "application/json" },
+    });
+    assert.equal(updatedView.status, 200);
+    const updatedBody = await updatedView.json();
+    assert.equal(updatedBody.position.lat, 23.7302);
+    assert.equal(updatedBody.position.source, "visual_vicinity");
+
+    const delRes = await fetch(`${baseUrl}/v1/shares/${share.id}`, {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${share.writeToken}` },
+    });
+    assert.equal(delRes.status, 204);
+
+    const revokedView = await fetch(`${baseUrl}/v1/view/${share.viewerToken}`);
+    assert.equal(revokedView.status, 404);
+  });
+});
+
+test("POST /v1/localize returns 504 on worker timeout", async (t) => {
+  const { baseUrl, close } = await startTestServer({ workerTimeoutMs: 1 });
+  t.after(close);
+
+  const imgBytes = fs.readFileSync(path.join(FIXTURES, "queries", "l01_query.jpg"));
+  const form = new FormData();
+  form.set("requestId", "req-timeout-1");
+  form.set("image", new Blob([imgBytes], { type: "image/jpeg" }), "l01_query.jpg");
+
+  const res = await fetch(`${baseUrl}/v1/localize`, { method: "POST", body: form });
+  assert.equal(res.status, 504);
+  assert.deepEqual(await res.json(), { requestId: "req-timeout-1", status: "timeout" });
+});
+
+test("Expired share token returns 404", async (t) => {
+  const { baseUrl, close } = await startTestServer({ shareTtlMs: 1 });
+  t.after(close);
+
+  const createRes = await fetch(`${baseUrl}/v1/shares`, { method: "POST" });
+  const share = await createRes.json();
+  await new Promise((r) => setTimeout(r, 15));
+
+  const viewRes = await fetch(`${baseUrl}/v1/view/${share.viewerToken}`);
+  assert.equal(viewRes.status, 404);
+});

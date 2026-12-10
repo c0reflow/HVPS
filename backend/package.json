@@ -3,5 +3,9 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "scripts": {
+    "start": "node api/server.mjs",
+    "test": "node --test api/server.test.mjs"
+  },
   "engines": { "node": ">=22" }
 }
