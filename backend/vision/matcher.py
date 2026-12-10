@@ -189,8 +189,10 @@ def match_query(
                         max_inliers = max(max_inliers, geo.inliers)
 
                     # XFeat learned local verification / fallback
+                    # Always run XFeat when SIFT fails OR when SIFT match is borderline (ref_cov < 0.06 or inliers < 35)
                     xfeat_res = None
-                    if geo is None or not geo.valid:
+                    need_xfeat = (geo is None or not geo.valid or geo.refSpatialCoverage < 0.06 or geo.inliers < 35)
+                    if need_xfeat:
                         xfeat_model, _ = get_xfeat()
                         model_availability["xfeat"] = xfeat_model is not None
                         if xfeat_model is not None:
@@ -209,6 +211,9 @@ def match_query(
                                     break
 
                     if geo is not None and geo.valid:
+                        if need_xfeat and xfeat_res is not None and not xfeat_res.get("valid"):
+                            last_rejection = "xfeat_disagreed"
+                            continue
                         inliers = geo.inliers
                         inlier_mask = geo.inlierMask
                         inlier_ratio = geo.inlierRatio

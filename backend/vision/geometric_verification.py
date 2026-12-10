@@ -78,8 +78,7 @@ def verify_homography(
     r_span_y = float(dst_2d[:, 1].max() - dst_2d[:, 1].min()) / max(r_h, 1)
     ref_cov = r_span_x * r_span_y
 
-    min_ref_cov = 0.018 if inliers >= 18 else 0.04
-    if spatial_cov < 0.04 or ref_cov < min_ref_cov:
+    if spatial_cov < 0.04 or ref_cov < 0.04:
         return GeoResult(False, inliers, inlier_ratio, mean_err, spatial_cov, ref_cov, False, "low_spatial_spread", H, inlier_mask)
 
     h_img, w_img = img_shape[:2]
