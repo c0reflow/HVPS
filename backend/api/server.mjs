@@ -11,11 +11,12 @@ import { fileURLToPath } from "node:url";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const BACKEND_ROOT = path.resolve(__dirname, "..");
 
-const DEFAULT_MANIFEST = path.join(BACKEND_ROOT, "data", "fixtures", "manifest.json");
-const DEFAULT_CACHE = path.join(BACKEND_ROOT, "data", "fixtures", "descriptors_cache.npz");
-const DEFAULT_PYTHON = process.platform === "win32"
+const DEFAULT_DATASET_DIR = process.env.HVPS_DATASET_DIR ?? path.join(BACKEND_ROOT, "data", "survey");
+const DEFAULT_MANIFEST = process.env.HVPS_MANIFEST_PATH ?? path.join(DEFAULT_DATASET_DIR, "manifest.json");
+const DEFAULT_CACHE = process.env.HVPS_CACHE_PATH ?? path.join(DEFAULT_DATASET_DIR, "descriptors_cache.npz");
+const DEFAULT_PYTHON = process.env.HVPS_PYTHON_BIN ?? (process.platform === "win32"
   ? path.join(BACKEND_ROOT, ".venv", "Scripts", "python.exe")
-  : path.join(BACKEND_ROOT, ".venv", "bin", "python");
+  : path.join(BACKEND_ROOT, ".venv", "bin", "python"));
 
 const MAX_IMAGE_BYTES = 2 * 1024 * 1024;
 const WORKER_TIMEOUT_MS = 5000;
@@ -118,6 +119,7 @@ export function createServer(options = {}) {
   const matcherScript = path.join(BACKEND_ROOT, "vision", "matcher.py");
   const shareTtlMs = options.shareTtlMs ?? SHARE_TTL_MS;
   const workerTimeoutMs = options.workerTimeoutMs ?? WORKER_TIMEOUT_MS;
+  const publicOrigin = (options.publicOrigin ?? process.env.HVPS_PUBLIC_ORIGIN ?? "").replace(/\/+$/, "");
 
   const landmarks = loadLandmarks(manifestPath);
   const shares = new Map();
@@ -178,7 +180,12 @@ export function createServer(options = {}) {
     const pathname = url.pathname;
 
     if (req.method === "GET" && pathname === "/health") {
-      return sendJson(res, 200, { status: "ok", timestamp: new Date().toISOString() });
+      return sendJson(res, 200, {
+        status: "ok",
+        timestamp: new Date().toISOString(),
+        landmarks: landmarks.length,
+        datasetReady: landmarks.length > 0,
+      });
     }
 
     if (req.method === "POST" && pathname === "/v1/localize") {
@@ -230,6 +237,10 @@ export function createServer(options = {}) {
 
         tempFile = path.join(os.tmpdir(), `hvps-${crypto.randomUUID()}.jpg`);
         await fsp.writeFile(tempFile, buf);
+
+        if (landmarks.length === 0) {
+          return sendJson(res, 200, { requestId, status: "no_match" });
+        }
 
         const result = await runMatcher(tempFile, lat, lon, accuracyM);
         if (result.status === "ok") {
@@ -284,8 +295,8 @@ export function createServer(options = {}) {
       const viewerToken = crypto.randomBytes(16).toString("hex");
       const expiresAtMs = Date.now() + shareTtlMs;
       const expiresAt = new Date(expiresAtMs).toISOString();
-      const host = req.headers.host ?? "localhost:8080";
-      const viewerUrl = `http://${host}/v1/view/${viewerToken}`;
+      const origin = publicOrigin || `http://${req.headers.host ?? "localhost:8080"}`;
+      const viewerUrl = `${origin}/v1/view/${viewerToken}`;
       shares.set(id, {
         id,
         writeToken,

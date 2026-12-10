@@ -7,9 +7,15 @@ import { createServer } from "./server.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const FIXTURES = path.resolve(__dirname, "..", "data", "fixtures");
+const FIXTURE_MANIFEST = path.join(FIXTURES, "manifest.json");
+const FIXTURE_CACHE = path.join(FIXTURES, "descriptors_cache.npz");
 
 async function startTestServer(options = {}) {
-  const server = createServer(options);
+  const server = createServer({
+    manifestPath: FIXTURE_MANIFEST,
+    cachePath: FIXTURE_CACHE,
+    ...options,
+  });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   const addr = server.address();
   return {
@@ -167,4 +173,33 @@ test("Expired share token returns 404", async (t) => {
 
   const viewRes = await fetch(`${baseUrl}/v1/view/${share.viewerToken}`);
   assert.equal(viewRes.status, 404);
+});
+
+test("Empty dataset startup returns no_match, unknown, and respects publicOrigin", async (t) => {
+  const { baseUrl, close } = await startTestServer({
+    manifestPath: path.join(FIXTURES, "nonexistent-manifest.json"),
+    cachePath: path.join(FIXTURES, "nonexistent-cache.npz"),
+    publicOrigin: "http://192.168.1.50:8080",
+  });
+  t.after(close);
+
+  const health = await (await fetch(`${baseUrl}/health`)).json();
+  assert.equal(health.status, "ok");
+  assert.equal(health.landmarks, 0);
+  assert.equal(health.datasetReady, false);
+
+  const imgBytes = fs.readFileSync(path.join(FIXTURES, "queries", "l01_query.jpg"));
+  const form = new FormData();
+  form.set("requestId", "req-empty-1");
+  form.set("image", new Blob([imgBytes], { type: "image/jpeg" }), "l01_query.jpg");
+  const locRes = await fetch(`${baseUrl}/v1/localize`, { method: "POST", body: form });
+  assert.equal(locRes.status, 200);
+  assert.deepEqual(await locRes.json(), { requestId: "req-empty-1", status: "no_match" });
+
+  const addrRes = await fetch(`${baseUrl}/v1/address?lat=23.7301&lon=90.4201`);
+  assert.equal(addrRes.status, 200);
+  assert.deepEqual(await addrRes.json(), { status: "unknown" });
+
+  const share = await (await fetch(`${baseUrl}/v1/shares`, { method: "POST" })).json();
+  assert.equal(share.viewerUrl, `http://192.168.1.50:8080/v1/view/${share.viewerToken}`);
 });
