@@ -160,18 +160,22 @@ export function createServer(options = {}) {
     return JSON.parse(text);
   }
 
-  function runMatcher(imagePath, lat, lon, accuracyM) {
+  function runMatcher(imagePath, lat, lon, accuracyM, gpsFilter = true, debug = false, minRadiusM = 100, adaptiveRadius = true) {
     return new Promise((resolve, reject) => {
       const args = [
         matcherScript,
         "--image", imagePath,
         "--manifest", manifestPath,
         "--cache", cachePath,
+        "--min-radius", String(minRadiusM),
       ];
       if (lat !== null && lon !== null) {
         args.push("--lat", String(lat), "--lon", String(lon));
         if (accuracyM !== null) args.push("--accuracy", String(accuracyM));
       }
+      if (!gpsFilter) args.push("--no-gps-filter");
+      if (!adaptiveRadius) args.push("--no-adaptive-radius");
+      if (debug) args.push("--debug");
       execFile(pythonBin, args, { timeout: workerTimeoutMs }, (err, stdout, stderr) => {
         if (err) {
           if (err.killed || err.signal === "SIGTERM") {
@@ -257,19 +261,26 @@ export function createServer(options = {}) {
           return sendJson(res, 200, { requestId, status: "no_match" });
         }
 
+        const rawGpsFilter = String(form.get("gpsFilter") ?? "true").trim().toLowerCase();
+        const gpsFilter = !["false", "0", "off", "no"].includes(rawGpsFilter);
+        const rawAdaptive = String(form.get("adaptiveRadius") ?? "true").trim().toLowerCase();
+        const adaptiveRadius = !["false", "0", "off", "no"].includes(rawAdaptive);
+        const minRadiusM = Math.max(10, Number(form.get("minRadiusM") ?? 100) || 100);
+        const debug = String(form.get("debug") ?? "false").trim().toLowerCase() === "true";
+
         if (activeLocalize >= maxConcurrentLocalize) {
           return sendJson(res, 503, { requestId, status: "busy" });
         }
         activeLocalize += 1;
         try {
-          const result = await runMatcher(tempFile, lat, lon, accuracyM);
+          const result = await runMatcher(tempFile, lat, lon, accuracyM, gpsFilter, debug, minRadiusM, adaptiveRadius);
           if (result.status === "ok") {
             return sendJson(res, 200, { requestId, ...result });
           }
           if (result.status === "invalid_input") {
             return sendJson(res, 400, { requestId, status: "invalid_input" });
           }
-          return sendJson(res, 200, { requestId, status: "no_match" });
+          return sendJson(res, 200, { requestId, ...result });
         } finally {
           activeLocalize -= 1;
         }

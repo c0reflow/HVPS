@@ -169,8 +169,9 @@ export function renderQaHtml() {
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>HVPS Manual QA</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
   <style>
-    body { font-family: system-ui, sans-serif; max-width: 720px; margin: 1.5rem auto; padding: 0 1rem; color: #111; }
+    body { font-family: system-ui, sans-serif; max-width: 780px; margin: 1.5rem auto; padding: 0 1rem; color: #111; }
     .card { border: 1px solid #ddd; border-radius: 8px; padding: 1rem; background: #fafafa; margin-bottom: 1rem; }
     label { display: block; font-size: 0.85rem; margin-top: 0.5rem; font-weight: 600; }
     input, button { width: 100%; padding: 0.45rem; margin-top: 0.2rem; box-sizing: border-box; }
@@ -188,6 +189,8 @@ export function renderQaHtml() {
       <label>Longitude (optional) <input name="lon" type="number" step="any" placeholder="90.4201"></label>
       <label>Accuracy (m, optional) <input name="accuracyM" type="number" step="any" placeholder="15"></label>
       <label style="display:flex;align-items:center;gap:0.5rem;"><input name="gpsFilter" type="checkbox" checked style="width:auto;"> Enable GPS-assisted candidate filtering</label>
+      <label>Min Radius (m) <input name="minRadiusM" type="number" step="any" value="100"></label>
+      <label style="display:flex;align-items:center;gap:0.5rem;"><input name="adaptiveRadius" type="checkbox" checked style="width:auto;"> Adaptive radius: max(minRadius, 2 &times; accuracy)</label>
       <button type="submit">Run POST /v1/localize</button>
       <button type="button" id="compareBtn" style="background:#1d4ed8;">Compare 4 Methods (ORB / SIFT+BF / AKAZE / SIFT+FLANN)</button>
       <button type="button" id="exportQaBtn" class="secondary" style="background:#555;">Export Benchmark JSON</button>
@@ -197,10 +200,14 @@ export function renderQaHtml() {
   <div class="card">
     <div><strong>HTTP Status:</strong> <span id="httpStatus">—</span> | <strong>Latency:</strong> <span id="latency">—</span></div>
     <div id="metrics" style="margin:0.5rem 0;font-size:0.9rem;"></div>
+    <div id="gpsMeta" style="margin:0.5rem 0;font-size:0.85rem;color:#333;"></div>
+    <div id="qaMap" style="height:240px;border-radius:6px;border:1px solid #ccc;margin:0.5rem 0;display:none;"></div>
     <img id="matchVis" style="display:none;max-width:100%;border-radius:6px;margin:0.5rem 0;border:1px solid #ccc;" alt="Side-by-side feature matches">
     <pre id="rawOut">Submit a query image to inspect the raw JSON response.</pre>
   </div>
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
   <script>
+    let qaMap = null, qaLayer = null;
     document.getElementById("qaForm").addEventListener("submit", async (e) => {
       e.preventDefault();
       const form = new FormData();
@@ -211,6 +218,8 @@ export function renderQaHtml() {
       if (f.lon.value !== "") form.set("lon", f.lon.value);
       if (f.accuracyM.value !== "") form.set("accuracyM", f.accuracyM.value);
       form.set("gpsFilter", f.gpsFilter.checked ? "true" : "false");
+      form.set("minRadiusM", f.minRadiusM.value || "100");
+      form.set("adaptiveRadius", f.adaptiveRadius.checked ? "true" : "false");
       form.set("debug", "true");
 
       const t0 = performance.now();
@@ -229,6 +238,31 @@ export function renderQaHtml() {
         " | <strong>Good Matches:</strong> " + (d.goodMatches ?? "—") +
         " | <strong>RANSAC Inliers:</strong> " + (d.inliers ?? data.inliers ?? "—") +
         " | <strong>Inlier Ratio:</strong> " + (d.inlierRatio ?? "—");
+
+      const exp = (d.expansionHistory || []).map((x) => x.radiusM + "m(" + x.candidates + ")").join(" -> ");
+      document.getElementById("gpsMeta").innerHTML =
+        "<strong>Decision:</strong> " + (d.decisionState ?? "—") +
+        " | <strong>Calc Radius:</strong> " + (d.calculatedRadiusM ?? "—") + " m" +
+        " | <strong>Candidates (Filtered/Total):</strong> " + (d.candidateCount ?? "—") + "/" + (d.totalCandidates ?? "—") +
+        " | <strong>Expansion:</strong> " + (exp || "none");
+
+      const qLat = parseFloat(f.lat.value), qLon = parseFloat(f.lon.value);
+      const mapEl = document.getElementById("qaMap");
+      if (window.L && Number.isFinite(qLat) && Number.isFinite(qLon)) {
+        mapEl.style.display = "block";
+        if (!qaMap) {
+          qaMap = L.map("qaMap").setView([qLat, qLon], 16);
+          L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", { attribution: "&copy; OSM" }).addTo(qaMap);
+          qaLayer = L.layerGroup().addTo(qaMap);
+        }
+        qaLayer.clearLayers();
+        qaMap.setView([qLat, qLon], 16);
+        L.marker([qLat, qLon]).addTo(qaLayer).bindPopup("Query GPS");
+        if (d.calculatedRadiusM > 0) L.circle([qLat, qLon], { radius: d.calculatedRadiusM, color: "#2563eb" }).addTo(qaLayer);
+        if (data.lat && data.lon) L.circleMarker([data.lat, data.lon], { radius: 7, color: "#16a34a" }).addTo(qaLayer).bindPopup(data.landmarkId || "Matched");
+      } else {
+        mapEl.style.display = "none";
+      }
 
       const vis = document.getElementById("matchVis");
       if (d.matchVisBase64) {
