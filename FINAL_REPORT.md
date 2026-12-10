@@ -17,6 +17,8 @@ Review target is Antigravity commit 7ba25ac58d58efe8a112908ed765fb098427d2de. It
 
 The timeout path kills the old process and immediately starts another. The old process exit callback then clears the shared worker state and rejects the new process's active request. Callbacks need process-generation guards. The worker stderr pipe also needs continuous draining. C-021 and C-022 publish reproductions and the review gate to Antigravity.
 
+Subsequent commit e0cd887 and mailbox A-014 add MixVPR and offline-package metadata, but inspection shows the same failing worker lifecycle code. That commit is also held outside the integration branch. The offline endpoint still needs usable reference/descriptor assets and complete integrity metadata for geographic relocalization.
+
 These tests use controlled worker fixtures and synthetic landmark images. They establish engineering regressions without a physical accuracy claim. Persistent pipeline initialization is present, but successful on-device positioning and real-world model accuracy remain unverified.
 
 DEPENDENCY_RECOVERY.md now contains exact manual PowerShell commands and an isolated dependency-recovery Gradle project. Network elevation is unavailable in the managed permission profile. Existing caches, build-offline.ps1 and both previous APKs remain intact. Actual native artifact downloads remain blocked.
