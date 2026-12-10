@@ -6,6 +6,7 @@ import argparse
 import base64
 import json
 import math
+import os
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +22,8 @@ MIN_GOOD_MATCHES = 10
 MIN_INLIERS = 20
 RATIO_THRESH = 0.75
 RANSAC_REPROJ_THRESH = 5.0
+VISUAL_WEIGHT = float(os.environ.get("HVPS_VISUAL_WEIGHT", "0.65"))
+GPS_WEIGHT = float(os.environ.get("HVPS_GPS_WEIGHT", "0.35"))
 
 
 def haversine_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
@@ -226,7 +229,8 @@ def match_query(
                     else:
                         last_rejection = (xfeat_res.get("rejectionReason") if xfeat_res else None) or (geo.rejectionReason if geo else "insufficient_good_matches")
                         continue
-                    confidence = min(1.0, 0.45 * min(inliers / 40.0, 1.0) + 0.25 * inlier_ratio + 0.15 * min(spatial_spread / 0.25, 1.0) + 0.15 * gps_score)
+                    visual_score = min(1.0, 0.50 * min(inliers / 40.0, 1.0) + 0.30 * inlier_ratio + 0.20 * min(spatial_spread / 0.25, 1.0))
+                    confidence = (VISUAL_WEIGHT * visual_score + GPS_WEIGHT * gps_score) if use_gps else visual_score
                     if confidence < 0.35:
                         last_rejection = "low_confidence"
                         continue
@@ -243,11 +247,15 @@ def match_query(
                             "decisionState": "GPS_CONFLICT" if gps_conflict else "MATCHED",
                             "source": "visual_vicinity",
                             "landmarkId": lm["id"],
+                            "matchedReferenceId": key_prefix,
                             "label": lm.get("label", lm["id"]),
                             "lat": lm["lat"],
                             "lon": lm["lon"],
                             "uncertaintyM": uncertainty,
                             "inliers": inliers,
+                            "visualScore": round(visual_score, 4),
+                            "gpsScore": round(gps_score, 4),
+                            "combinedScore": round(confidence, 4),
                             "gpsConflict": gps_conflict,
                             "searchRadiusM": round(active_radius, 1),
                             "candidateCount": filtered_count,
