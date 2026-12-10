@@ -159,6 +159,61 @@ export function renderAdminHtml() {
 </html>`;
 }
 
+export function renderQaHtml() {
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>HVPS Manual QA</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 720px; margin: 1.5rem auto; padding: 0 1rem; color: #111; }
+    .card { border: 1px solid #ddd; border-radius: 8px; padding: 1rem; background: #fafafa; margin-bottom: 1rem; }
+    label { display: block; font-size: 0.85rem; margin-top: 0.5rem; font-weight: 600; }
+    input, button { width: 100%; padding: 0.45rem; margin-top: 0.2rem; box-sizing: border-box; }
+    button { cursor: pointer; background: #111; color: #fff; border: 0; border-radius: 4px; margin-top: 0.75rem; }
+    pre { background: #111; color: #0f0; padding: 0.75rem; border-radius: 6px; overflow-x: auto; font-size: 0.85rem; }
+  </style>
+</head>
+<body>
+  <h2>HVPS Manual QA — Localization Tester</h2>
+  <div class="card">
+    <form id="qaForm">
+      <label>Request ID <input name="requestId" value="qa-1" required></label>
+      <label>Query JPEG (max 2 MB) <input name="image" type="file" accept="image/jpeg" required></label>
+      <label>Latitude (optional) <input name="lat" type="number" step="any" placeholder="23.7301"></label>
+      <label>Longitude (optional) <input name="lon" type="number" step="any" placeholder="90.4201"></label>
+      <label>Accuracy (m, optional) <input name="accuracyM" type="number" step="any" placeholder="15"></label>
+      <button type="submit">Run POST /v1/localize</button>
+    </form>
+  </div>
+  <div class="card">
+    <div><strong>HTTP Status:</strong> <span id="httpStatus">—</span> | <strong>Latency:</strong> <span id="latency">—</span></div>
+    <pre id="rawOut">Submit a query image to inspect the raw JSON response.</pre>
+  </div>
+  <script>
+    document.getElementById("qaForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const form = new FormData();
+      const f = e.target;
+      form.set("requestId", f.requestId.value);
+      if (f.image.files[0]) form.set("image", f.image.files[0]);
+      if (f.lat.value !== "") form.set("lat", f.lat.value);
+      if (f.lon.value !== "") form.set("lon", f.lon.value);
+      if (f.accuracyM.value !== "") form.set("accuracyM", f.accuracyM.value);
+
+      const t0 = performance.now();
+      const res = await fetch("/v1/localize", { method: "POST", body: form });
+      const ms = (performance.now() - t0).toFixed(1);
+      document.getElementById("httpStatus").textContent = res.status;
+      document.getElementById("latency").textContent = ms + " ms";
+      document.getElementById("rawOut").textContent = JSON.stringify(await res.json(), null, 2);
+    });
+  </script>
+</body>
+</html>`;
+}
+
 export function createAdminHandler({
   manifestPath,
   cachePath,
@@ -194,11 +249,18 @@ export function createAdminHandler({
 
   return async function handleAdmin(req, res, url) {
     const pathname = url.pathname;
-    if (!pathname.startsWith("/admin")) return false;
+    if (!pathname.startsWith("/admin") && pathname !== "/qa") return false;
 
     if (!isAdminAuthorized(req, adminToken)) {
       res.writeHead(403);
       res.end("Forbidden: local admin access only");
+      return true;
+    }
+
+    if (req.method === "GET" && pathname === "/qa") {
+      const html = renderQaHtml();
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Content-Length": Buffer.byteLength(html) });
+      res.end(html);
       return true;
     }
 
