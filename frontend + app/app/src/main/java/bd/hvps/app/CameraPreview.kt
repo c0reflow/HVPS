@@ -124,15 +124,20 @@ class CameraPreview(
             val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, options)
             require(options.outWidth > 0 && options.outHeight > 0) { "Unreadable camera image" }
-            if (jpeg.size <= 2_000_000 && maxOf(options.outWidth, options.outHeight) <= 1600) return jpeg
+            if (jpeg.size <= 2_000_000 && maxOf(options.outWidth, options.outHeight) <= 1600 &&
+                jpeg.size >= 3 && jpeg[0] == 0xff.toByte() && jpeg[1] == 0xd8.toByte() && jpeg[2] == 0xff.toByte()) return jpeg
             var sample = 1
             while (maxOf(options.outWidth, options.outHeight) / sample > 1600) sample *= 2
             val image = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size,
                 BitmapFactory.Options().apply { inSampleSize = sample }) ?: error("Unreadable camera image")
             return try {
                 val out = ByteArrayOutputStream()
-                require(image.compress(Bitmap.CompressFormat.JPEG, 70, out)) { "Image compression failed" }
-                out.toByteArray().also { require(it.size <= 2_000_000) { "Capture exceeds upload limit" } }
+                for (q in intArrayOf(72, 55, 40)) {
+                    out.reset()
+                    require(image.compress(Bitmap.CompressFormat.JPEG, q, out)) { "Image compression failed" }
+                    if (out.size() <= 2_000_000) return out.toByteArray()
+                }
+                error("Capture exceeds upload limit")
             } finally { image.recycle() }
         }
     }

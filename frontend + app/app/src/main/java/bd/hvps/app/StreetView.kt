@@ -25,8 +25,18 @@ class StreetView(context:Context):View(context){
     private val d=resources.displayMetrics.density
     private val paint=Paint(Paint.ANTI_ALIAS_FLAG)
     private val path=Path()
-    private val tiles=StreetTiles(context){invalidate()}
-    fun close()=tiles.close()
+    private val tiles=StreetTiles(context){staticDirty=true;invalidate()}
+    private var staticCache:Bitmap?=null
+    private var staticDirty=true
+    private var cachedCenter:Point?=null
+    private var cachedScale=0.0
+    private var cachedFull=false
+    private var cachedW=0
+    private var cachedH=0
+    private var cachedGraph:WalkingMap?=null
+    private var cachedBounds:RegionBounds?=null
+    private var cachedVisible=false
+    fun close(){tiles.close();staticCache?.recycle();staticCache=null}
     private fun x(p:Point)=width/2f+((p.lon-center.lon)*111195*cos(Math.toRadians(center.lat))/scale*d).toFloat()
     private fun y(p:Point)=height/2f-((p.lat-center.lat)*111195/scale*d).toFloat()
     private fun point(px:Float,py:Float)=Point(
@@ -57,34 +67,50 @@ class StreetView(context:Context):View(context){
         paint.pathEffect=null;paint.style=Paint.Style.FILL
     }
     override fun onDraw(c:Canvas){
-        c.drawColor(0xff13232e.toInt())
+        if(width<=0 || height<=0)return
         val g=graph
-        val saved=regionBounds?.contains(center)==true
-        var visible=if(saved)false else tiles.draw(c,center,scale/d,width,height)
-        g?.ways?.forEach{way->
-            val points=way.nodes.mapNotNull{g.points[it]}
-            if(points.isNotEmpty()){
-                val minX=points.minOf{ x(it) };val maxX=points.maxOf{ x(it) }
-                val minY=points.minOf{ y(it) };val maxY=points.maxOf{ y(it) }
-                if(maxX>=0 && minX<=width && maxY>=0 && minY<=height){
-                    visible=true
-                    line(c,way.nodes.asSequence().map{g.points[it]},if(way.walk)0xff8097a2.toInt() else 0xff435563.toInt(),if(full)3f else 1.6f)
-                    if(full && scale<1 && way.name.isNotBlank()){
-                        val middle=points[points.size/2]
-                        paint.textSize=11*d;paint.color=0xffe4edf0.toInt()
-                        paint.setShadowLayer(3*d,0f,0f,0xff13232e.toInt())
-                        c.drawText(way.name,x(middle)+3*d,y(middle)-5*d,paint)
-                        paint.clearShadowLayer()
+        val rb=regionBounds
+        val needsRebuild=staticDirty || staticCache==null || cachedW!=width || cachedH!=height ||
+            cachedCenter!=center || cachedScale!=scale || cachedFull!=full ||
+            cachedGraph!==g || cachedBounds!=rb
+        if(needsRebuild){
+            if(staticCache==null || cachedW!=width || cachedH!=height){
+                staticCache?.recycle()
+                staticCache=Bitmap.createBitmap(width,height,Bitmap.Config.ARGB_8888)
+            }
+            val sc=Canvas(staticCache!!)
+            sc.drawColor(0xff13232e.toInt())
+            val saved=rb?.contains(center)==true
+            var visible=if(saved)false else tiles.draw(sc,center,scale/d,width,height)
+            g?.ways?.forEach{way->
+                val points=way.nodes.mapNotNull{g.points[it]}
+                if(points.isNotEmpty()){
+                    val minX=points.minOf{ x(it) };val maxX=points.maxOf{ x(it) }
+                    val minY=points.minOf{ y(it) };val maxY=points.maxOf{ y(it) }
+                    if(maxX>=0 && minX<=width && maxY>=0 && minY<=height){
+                        visible=true
+                        line(sc,way.nodes.asSequence().map{g.points[it]},if(way.walk)0xff8097a2.toInt() else 0xff435563.toInt(),if(full)3f else 1.6f)
+                        if(full && scale<1 && way.name.isNotBlank()){
+                            val middle=points[points.size/2]
+                            paint.textSize=11*d;paint.color=0xffe4edf0.toInt()
+                            paint.setShadowLayer(3*d,0f,0f,0xff13232e.toInt())
+                            sc.drawText(way.name,x(middle)+3*d,y(middle)-5*d,paint)
+                            paint.clearShadowLayer()
+                        }
                     }
                 }
             }
+            if(!visible){
+                paint.color=0xffb5c9d2.toInt();paint.textSize=12*d
+                sc.drawText("Streets unavailable here",12*d,height*0.35f,paint)
+                if(full){paint.textSize=11*d;sc.drawText("Save a small area while online",12*d,height*0.35f+19*d,paint)}
+            }
+            rb?.let{bounds(sc,it,0x9964f4dd.toInt())}
+            cachedCenter=center;cachedScale=scale;cachedFull=full
+            cachedW=width;cachedH=height;cachedGraph=g;cachedBounds=rb
+            cachedVisible=visible;staticDirty=false
         }
-        if(!visible){
-            paint.color=0xffb5c9d2.toInt();paint.textSize=12*d
-            c.drawText("Streets unavailable here",12*d,height*0.35f,paint)
-            if(full){paint.textSize=11*d;c.drawText("Save a small area while online",12*d,height*0.35f+19*d,paint)}
-        }
-        regionBounds?.let{bounds(c,it,0x9964f4dd.toInt())}
+        c.drawBitmap(staticCache!!,0f,0f,null)
         downloadBounds?.let{bounds(c,it,0xffffc174.toInt())}
         line(c,route.asSequence(),0xff14202a.toInt(),7f)
         line(c,route.asSequence(),0xff64f4dd.toInt(),4f)

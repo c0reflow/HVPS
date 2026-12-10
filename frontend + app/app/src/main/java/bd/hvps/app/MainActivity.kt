@@ -269,11 +269,11 @@ class MainActivity:Activity(),LocationListener,SensorEventListener {
             background=bg(0xed12212a.toInt())
             setPadding(dp(8),dp(7),dp(8),dp(7))
         }
-        notice=label(20).apply{typeface=Typeface.DEFAULT_BOLD;maxLines=2}
-        detail=label(12).apply{setTextColor(cyan);maxLines=2}
+        notice=label(16).apply{typeface=Typeface.DEFAULT_BOLD;maxLines=1;ellipsize=android.text.TextUtils.TruncateAt.END}
+        detail=label(11).apply{setTextColor(cyan);maxLines=1;ellipsize=android.text.TextUtils.TruncateAt.END}
         visualLine=label(11).apply{
             setTextColor(0xffc5d4db.toInt())
-            maxLines=3
+            maxLines=2
             ellipsize=android.text.TextUtils.TruncateAt.END
             setOnClickListener{visualDetails()}
             contentDescription="Recognition status. Tap for full result."
@@ -427,39 +427,43 @@ class MainActivity:Activity(),LocationListener,SensorEventListener {
         }
         val serverReport=visual?.let{result->
             val values=ArrayList<String>()
-            result.searchRadiusM?.let{values.add("R="+it.roundToInt()+" m")}
-            result.candidateCount?.let{values.add(it.toString()+" candidates")}
+            result.searchRadiusM?.let{values.add("R="+it.roundToInt()+"m")}
+            result.candidateCount?.let{values.add(it.toString()+" cand")}
             if(result.algorithmsExecuted.isNotEmpty()){
-                val names=result.algorithmsExecuted.take(5).map{when(it){
+                val names=result.algorithmsExecuted.take(4).map{when(it){
                     "gps_adaptive_filter"->"GPS"
-                    "sift_bfmatcher"->"SIFT/BF"
+                    "sift_bfmatcher"->"SIFT"
                     "geometric_verification"->"RANSAC"
                     "xfeat"->"XFeat"
                     "mixvpr"->"MixVPR"
-                    else->it.take(20)
+                    else->it.take(12)
                 }}
-                values.add(names.joinToString(" + "))
+                values.add(names.joinToString("+"))
             }
-            if(values.isEmpty())"" else "\nLast result · "+values.joinToString(" · ")
+            if(values.isEmpty())"" else " · "+values.joinToString(" · ")
         }.orEmpty()
-        visualLine.text=if(loading)"Saving offline streets / "+downloadBytes/1024+" KB" else
-            search+"\n"+(if(scanning)"Matching / "+((now()-scanStarted)/1000)+"s" else visualStatus)+serverReport
+        visualLine.text=if(loading)"Saving offline streets · "+downloadBytes/1024+" KB" else
+            (if(scanning)"Matching · "+((now()-scanStarted)/1000)+"s" else visualStatus)+serverReport
         visualLine.visibility=if(full && !loading && !scanning)View.GONE else View.VISIBLE
-        trackingLabel.visibility=if(full)View.GONE else View.VISIBLE
+        trackingLabel.visibility=if(!full && relative?.quality=="lost")View.VISIBLE else View.GONE
         trackingLabel.text=tracking
-        trackingLabel.setTextColor(if(relative?.quality=="lost")0xffffc174.toInt() else 0xffa6bfc9.toInt())
+        trackingLabel.setTextColor(0xffffc174.toInt())
         progress.visibility=if(scanning || loading)View.VISIBLE else View.GONE
         retryButton.visibility=if(recognitionNeedsRetry && !scanning && !full)View.VISIBLE else View.GONE
         destinationTitle.text=if(destination==null)"Choose a destination" else if(navigating)"Navigation active" else "Destination selected"
         destinationDetail.text=when{
             destination==null->if(full)"Hold the map to place a pin" else "Open the map to plan your walk"
             fix==null->"Waiting for GPS position"
-            else->(if(route.isEmpty() || next>=route.size)"Direct bearing" else "Walking route")+" / "+meters+" m"
+            else->(if(route.isEmpty() || next>=route.size)"Direct bearing (no street path)" else "Walking route")+" · "+meters+" m"
         }
         navAction.text=if(destination==null)"Map" else if(navigating)"Pause" else "Start"
-        map.heading=heading?.takeIf{now()-headingAt<3000}
-        map.accuracyMeters=accuracy
-        map.invalidate()
+        val newHeading=heading?.takeIf{now()-headingAt<3000}
+        val headingChanged=newHeading==null && map.heading!=null || newHeading!=null && (map.heading==null || kotlin.math.abs(WalkingMap.relative(newHeading,map.heading!!))>=1.0)
+        if(headingChanged || map.accuracyMeters!=accuracy){
+            map.heading=newHeading
+            map.accuracyMeters=accuracy
+            map.invalidate()
+        }
         drawArrow()
     }
     private fun maneuver(q:Point):String?=Guidance.turn(q,route,next,accuracy)
@@ -716,9 +720,9 @@ class MainActivity:Activity(),LocationListener,SensorEventListener {
         val captured=camera?.capture{image->
             if(generation==scanGeneration && active){
                 val gps=if(gpsAssisted)freshGps() else null
-                val point=gps?.let{Point(it.latitude,it.longitude)}
-                val gpsAccuracy=gps?.takeIf{it.hasAccuracy()}?.accuracy?.toDouble()
-                val assisted=gpsAssisted
+                val point=gps?.takeIf{it.latitude.isFinite() && it.longitude.isFinite()}?.let{Point(it.latitude,it.longitude)}
+                val gpsAccuracy=gps?.takeIf{it.hasAccuracy() && it.accuracy.isFinite() && it.accuracy>=0f}?.accuracy?.toDouble()
+                val assisted=gpsAssisted && point!=null
                 val capturedAt=now()
                 visualStatus="Uploading image"
                 render()
