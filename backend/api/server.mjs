@@ -418,7 +418,7 @@ export function createServer(options = {}) {
         const rawAdaptive = String(form.get("adaptiveRadius") ?? "true").trim().toLowerCase();
         const adaptiveRadius = !["false", "0", "off", "no"].includes(rawAdaptive);
         const minRadiusM = Math.max(10, Number(form.get("minRadiusM") ?? 100) || 100);
-        const debug = String(form.get("debug") ?? "false").trim().toLowerCase() === "true";
+        const debug = String(form.get("debug") ?? "true").trim().toLowerCase() === "true";
 
         if (activeLocalize >= maxConcurrentLocalize) {
           return sendJson(res, 503, { requestId, status: "busy" });

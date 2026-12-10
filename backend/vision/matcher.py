@@ -302,15 +302,31 @@ def match_query(
                 break
 
         # Bounded global MixVPR retrieval fallback if regional matching failed
-        if best is None and use_gps:
-            mixvpr_model, _ = get_mixvpr()
-            model_availability["mixvpr"] = mixvpr_model is not None
-            if mixvpr_model is not None:
-                q_bgr = cv2.imread(str(query_path))
-                if q_bgr is not None:
-                    mv = retrieve_top_k(q_bgr, manifest_path, cache_path, top_k=3)
-                    if mv.get("available") and "mixvpr" not in algorithms_executed:
-                        algorithms_executed.append("mixvpr")
+        mixvpr_model, _ = get_mixvpr()
+        model_availability["mixvpr"] = mixvpr_model is not None
+        if best is None and mixvpr_model is not None:
+            q_bgr = cv2.imread(str(query_path))
+            if q_bgr is not None:
+                mv = retrieve_top_k(q_bgr, manifest_path, cache_path, top_k=3)
+                if mv.get("available") and "mixvpr" not in algorithms_executed:
+                    algorithms_executed.append("mixvpr")
+                mv_cands = mv.get("candidates", [])
+                if mv_cands and weak_candidate is None:
+                    top_mv = mv_cands[0]
+                    sim = float(top_mv.get("similarity", 0.0))
+                    margin = sim - float(mv_cands[1].get("similarity", 0.0)) if len(mv_cands) > 1 else sim
+                    if (sim >= 0.55 and margin >= 0.05) or (use_gps and sim >= 0.45):
+                        for lm_entry in all_landmarks:
+                            if str(lm_entry["id"]) == str(top_mv.get("landmarkId")):
+                                weak_candidate = {
+                                    "landmarkId": lm_entry["id"],
+                                    "label": lm_entry["label"],
+                                    "vicinity": {"lat": lm_entry["lat"], "lon": lm_entry["lon"]},
+                                    "uncertaintyM": round(float(lm_entry.get("uncertaintyM", 15.0)) * 1.8, 1),
+                                    "confidence": round(min(0.49, sim * 0.7), 4),
+                                    "gpsScore": 0.0,
+                                }
+                                break
 
     if best is None:
         if weak_candidate is not None:
