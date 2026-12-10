@@ -16,7 +16,7 @@ ORB_FEATURES = 1000
 
 
 def resize_gray(image_path: Path, max_dim: int = MAX_DIM) -> np.ndarray | None:
-    """Load an image as grayscale and downscale if larger than max_dim."""
+    """Load an image as grayscale, downscale if needed, and normalize lighting."""
     img = cv2.imread(str(image_path), cv2.IMREAD_GRAYSCALE)
     if img is None:
         return None
@@ -24,7 +24,8 @@ def resize_gray(image_path: Path, max_dim: int = MAX_DIM) -> np.ndarray | None:
     scale = max_dim / max(h, w)
     if scale < 1.0:
         img = cv2.resize(img, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_AREA)
-    return img
+    clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+    return clahe.apply(img)
 
 
 def extract_orb(img: np.ndarray) -> tuple[np.ndarray, np.ndarray]:

@@ -34,17 +34,22 @@ def filter_candidates(
     lat: float | None,
     lon: float | None,
     accuracy_m: float | None,
-) -> list[dict[str, Any]]:
-    """Filter landmarks by GPS vicinity when GPS is provided."""
+) -> list[tuple[dict[str, Any], float]]:
+    """Filter and rank landmarks by GPS vicinity, returning (landmark, gps_score)."""
     if lat is None or lon is None:
-        return landmarks
+        return [(lm, 1.0) for lm in landmarks]
     acc = accuracy_m if accuracy_m is not None else 50.0
-    candidates = []
+    scored: list[tuple[dict[str, Any], float, float]] = []
     for lm in landmarks:
+        dist = haversine_m(lat, lon, float(lm["lat"]), float(lm["lon"]))
         radius = max(200.0, acc * 3.0 + float(lm.get("uncertaintyM", 15.0)))
-        if haversine_m(lat, lon, float(lm["lat"]), float(lm["lon"])) <= radius:
-            candidates.append(lm)
-    return candidates if candidates else landmarks
+        if dist <= radius:
+            gps_score = max(0.2, 1.0 - (dist / (radius * 1.25)))
+            scored.append((lm, gps_score, dist))
+    if not scored:
+        return [(lm, 0.5) for lm in landmarks]
+    scored.sort(key=lambda item: item[2])
+    return [(lm, gps_score) for lm, gps_score, _ in scored]
 
 
 def match_query(
@@ -77,7 +82,7 @@ def match_query(
     best: dict[str, Any] | None = None
 
     with np.load(str(cache_path)) as cache:
-        for lm in landmarks:
+        for lm, gps_score in landmarks:
             for key_prefix in lm.get("refKeys", []):
                 r_pts = cache[f"{key_prefix}__pts"]
                 r_des = cache[f"{key_prefix}__des"]
@@ -91,23 +96,48 @@ def match_query(
 
                 src_pts = np.float32([q_pts[m.queryIdx] for m in good]).reshape(-1, 1, 2)
                 dst_pts = np.float32([r_pts[m.trainIdx] for m in good]).reshape(-1, 1, 2)
-                _, mask = cv2.findHomography(src_pts, dst_pts, cv2.RANSAC, RANSAC_REPROJ_THRESH)
-                if mask is None:
+                H, mask = cv2.findHomography(src_pts, dst_pts, cv2.RANSAC, RANSAC_REPROJ_THRESH)
+                if mask is None or H is None:
                     continue
 
-                inliers = int(mask.ravel().sum())
-                if inliers >= MIN_INLIERS and (best is None or inliers > best["inliers"]):
+                det = float(np.linalg.det(H[:2, :2]))
+                if det < 0.1 or det > 10.0:
+                    continue
+
+                inlier_mask = mask.ravel().astype(bool)
+                inliers = int(inlier_mask.sum())
+                if inliers < MIN_INLIERS:
+                    continue
+
+                inlier_pts = src_pts[inlier_mask].reshape(-1, 2)
+                span_x = float(inlier_pts[:, 0].max() - inlier_pts[:, 0].min()) / max(img.shape[1], 1)
+                span_y = float(inlier_pts[:, 1].max() - inlier_pts[:, 1].min()) / max(img.shape[0], 1)
+                spatial_spread = span_x * span_y
+                if spatial_spread < 0.02:
+                    continue
+
+                inlier_ratio = inliers / max(len(good), 1)
+                confidence = min(1.0, 0.45 * min(inliers / 40.0, 1.0) + 0.25 * inlier_ratio + 0.15 * min(spatial_spread / 0.25, 1.0) + 0.15 * gps_score)
+                if confidence < 0.35:
+                    continue
+
+                uncertainty = round(float(lm["uncertaintyM"]) * (1.0 + (1.0 - confidence) * 0.5), 1)
+                if best is None or confidence > best["_confidence"]:
                     best = {
+                        "_confidence": confidence,
                         "status": "ok",
                         "source": "visual_vicinity",
                         "landmarkId": lm["id"],
                         "lat": lm["lat"],
                         "lon": lm["lon"],
-                        "uncertaintyM": lm["uncertaintyM"],
+                        "uncertaintyM": uncertainty,
                         "inliers": inliers,
                     }
 
-    return best if best is not None else {"status": "no_match"}
+    if best is None:
+        return {"status": "no_match"}
+    best.pop("_confidence", None)
+    return best
 
 
 def main() -> None:
