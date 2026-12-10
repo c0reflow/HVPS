@@ -383,13 +383,15 @@ export function createServer(options = {}) {
           lat = Number(rawLat);
           lon = Number(rawLon);
           if (!isValidCoord(lat, lon)) {
-            return sendJson(res, 400, { requestId, status: "invalid_input" });
+            console.error(`[localize] 400 invalid_input: invalid coord lat=${rawLat} lon=${rawLon}`);
+            return sendJson(res, 400, { requestId, status: "invalid_input", reason: "invalid_coord" });
           }
         }
         if (rawAcc !== null) {
           accuracyM = Number(rawAcc);
           if (!Number.isFinite(accuracyM) || accuracyM < 0) {
-            return sendJson(res, 400, { requestId, status: "invalid_input" });
+            console.error(`[localize] 400 invalid_input: invalid accuracyM=${rawAcc}`);
+            return sendJson(res, 400, { requestId, status: "invalid_input", reason: "invalid_accuracy" });
           }
         }
 
@@ -430,7 +432,8 @@ export function createServer(options = {}) {
             return sendJson(res, 200, { requestId, latencyMs, ...result });
           }
           if (result.status === "invalid_input") {
-            return sendJson(res, 400, { requestId, status: "invalid_input" });
+            console.error(`[localize] 400 invalid_input: matcher returned invalid_input (${result.error ?? "unknown"})`);
+            return sendJson(res, 400, { requestId, status: "invalid_input", reason: result.error || "matcher_invalid_input" });
           }
           return sendJson(res, 200, { requestId, latencyMs, ...result });
         } finally {
@@ -440,7 +443,8 @@ export function createServer(options = {}) {
         if (err?.code === "TIMEOUT") {
           return sendJson(res, 504, { requestId, status: "timeout" });
         }
-        return sendJson(res, 400, { requestId, status: "invalid_input" });
+        console.error(`[localize] 400 invalid_input: exception ${err?.message || err}`);
+        return sendJson(res, 400, { requestId, status: "invalid_input", reason: `exception:${err?.message || "unknown"}` });
       } finally {
         if (tempFile) {
           await fsp.unlink(tempFile).catch(() => {});
