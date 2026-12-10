@@ -208,7 +208,17 @@ export function renderQaHtml() {
   </div>
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
   <script>
-    let qaMap = null, qaLayer = null, lastLocalizeData = null;
+    let qaMap = null, qaLayer = null, lastLocalizeData = null, lastLocalizeStatus = null;
+    async function toJpegBlob(file) {
+      if (file.type === "image/jpeg" && file.size <= 2 * 1024 * 1024) return file;
+      const bmp = await createImageBitmap(file);
+      const scale = Math.min(1, 1600 / Math.max(bmp.width, bmp.height));
+      const c = document.createElement("canvas");
+      c.width = Math.round(bmp.width * scale);
+      c.height = Math.round(bmp.height * scale);
+      c.getContext("2d").drawImage(bmp, 0, 0, c.width, c.height);
+      return new Promise((res) => c.toBlob((b) => res(b), "image/jpeg", 0.88));
+    }
     document.getElementById("qaForm").addEventListener("submit", async (e) => {
       e.preventDefault();
       const form = new FormData();
@@ -283,7 +293,7 @@ export function renderQaHtml() {
     let lastCompareData = null;
     document.getElementById("exportQaBtn").addEventListener("click", () => {
       if (!lastCompareData && !lastLocalizeData) { alert("Run a localization or comparison first."); return; }
-      const payload = { localizeResponse: lastLocalizeData, benchmarkComparison: lastCompareData, exportedAt: new Date().toISOString() };
+      const payload = { localizeHttpStatus: lastLocalizeStatus, localizeResponse: lastLocalizeData, benchmarkComparison: lastCompareData, exportedAt: new Date().toISOString() };
       const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
       const a = document.createElement("a");
       a.href = URL.createObjectURL(blob);
@@ -296,12 +306,13 @@ export function renderQaHtml() {
       if (!f.image.files[0]) { alert("Select a query JPEG first."); return; }
       const out = document.getElementById("compareOut");
       out.innerHTML = "<div class='card'>Running 4-method comparison &amp; production /v1/localize…</div>";
+      const jpegBlob = await toJpegBlob(f.image.files[0]);
       const form = new FormData();
-      form.set("image", f.image.files[0]);
+      form.set("image", jpegBlob, "query.jpg");
 
       const locForm = new FormData();
       locForm.set("requestId", f.requestId.value || "qa-compare");
-      locForm.set("image", f.image.files[0]);
+      locForm.set("image", jpegBlob, "query.jpg");
       if (f.lat.value !== "") locForm.set("lat", f.lat.value);
       if (f.lon.value !== "") locForm.set("lon", f.lon.value);
       if (f.accuracyM.value !== "") locForm.set("accuracyM", f.accuracyM.value);
@@ -316,6 +327,7 @@ export function renderQaHtml() {
       ]);
       const data = await res.json();
       lastCompareData = data;
+      lastLocalizeStatus = locRes.status;
       lastLocalizeData = await locRes.json();
       if (!res.ok || data.error) {
         out.innerHTML = "<div class='card'>Error: " + (data.error || res.status) + "</div>";

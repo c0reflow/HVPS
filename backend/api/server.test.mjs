@@ -316,3 +316,24 @@ for line in sys.stdin:
   assert.equal(afterSlow.status, 200);
   assert.equal((await afterSlow.json()).requestId, "ok-after-slow");
 });
+
+test("QA interface FormData payload format succeeds on POST /v1/localize", async (t) => {
+  const { baseUrl, close } = await startTestServer();
+  t.after(close);
+
+  const jpegBytes = fs.readFileSync(path.join(FIXTURES, "queries", "l01_query.jpg"));
+  const form = new FormData();
+  form.set("requestId", "qa-e2e-1");
+  form.set("image", new Blob([jpegBytes], { type: "image/jpeg" }), "query.jpg");
+  form.set("gpsFilter", "false");
+  form.set("minRadiusM", "100");
+  form.set("adaptiveRadius", "true");
+  form.set("debug", "true");
+
+  const res = await fetch(`${baseUrl}/v1/localize`, { method: "POST", body: form });
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.requestId, "qa-e2e-1");
+  assert.ok(body.decisionState);
+  assert.ok(Array.isArray(body.algorithmsExecuted));
+});
