@@ -20,4 +20,11 @@ backend/vision/vendor/
 
 
 *.mixvpr.npz
+!.env.example
+outputs/
+*.apk
+*.log
+backend/data/survey/
+backend/data/**/descriptors_cache*
+release-package/
 

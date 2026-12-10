@@ -66,6 +66,8 @@ class MainActivity:Activity(),LocationListener,SensorEventListener {
     private var address="";private var scanning=false;private var loading=false
     @Volatile private var share:JSONObject?=null;private var sending=false;private var lastSent=0L;private var creating=false
     private var gpsAssisted=true
+    private var searchRadiusM=100.0
+    private var adaptiveRadius=true
     private var visual:VisualResult?=null
     private var visualStatus="Ready to scan"
     private var recognitionNeedsRetry=false
@@ -84,19 +86,19 @@ class MainActivity:Activity(),LocationListener,SensorEventListener {
     private var accelerationAt=0L
     private var stepAt=0L
     private var cornerX=0;private var cornerY=1
-    private val cyan=0xff67f5e5.toInt()
+    private val cyan=0xff2563eb.toInt()
     private val tick=object:Runnable{override fun run(){if(active){render();publishPosition();handler.postDelayed(this,1000)}}}
     private fun dp(n:Int)=(n*resources.displayMetrics.density).roundToInt()
     private fun now()=SystemClock.elapsedRealtime()
     private fun has(p:String)=checkSelfPermission(p)==PackageManager.PERMISSION_GRANTED
     private fun bg(color:Int)=GradientDrawable().apply{setColor(color);cornerRadius=dp(14).toFloat()}
-    private fun label(size:Int)=TextView(this).apply{setTextColor(Color.WHITE);textSize=size.toFloat();setPadding(dp(9),dp(3),dp(9),dp(3))}
+    private fun label(size:Int)=TextView(this).apply{setTextColor(0xff17212b.toInt());textSize=size.toFloat();setPadding(dp(9),dp(3),dp(9),dp(3))}
     private fun button(name:String,click:()->Unit)=Button(this).apply{
         text=name;isAllCaps=false;setTextColor(Color.WHITE);textSize=13f
         minHeight=dp(48);minimumHeight=dp(48);minWidth=0;minimumWidth=0
         typeface=Typeface.DEFAULT_BOLD;stateListAnimator=null
         background=android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x4464f4dd),
-            bg(0xf0243540.toInt()),null)
+            bg(0xff111827.toInt()),null)
         setPadding(dp(8),dp(4),dp(8),dp(4));setOnClickListener{click()}
     }
     private fun speak(msg:String){alert=msg;alertUntil=now()+6000;render()}
@@ -113,6 +115,8 @@ class MainActivity:Activity(),LocationListener,SensorEventListener {
         prefs.getString("share",null)?.let{runCatching{share=JSONObject(it)}}
         lowPower=prefs.getBoolean("lowPower",false)
         gpsAssisted=prefs.getBoolean("gpsAssisted",true)
+        searchRadiusM=prefs.getFloat("searchRadiusM",100f).toDouble()
+        adaptiveRadius=prefs.getBoolean("adaptiveRadius",true)
         val savedLat=prefs.getString("regionLat",null)?.toDoubleOrNull()
         val savedLon=prefs.getString("regionLon",null)?.toDoubleOrNull()
         if(savedLat!=null && savedLon!=null)map.center=Point(savedLat,savedLon)
@@ -266,19 +270,19 @@ class MainActivity:Activity(),LocationListener,SensorEventListener {
 
         bar=LinearLayout(this).apply{
             orientation=LinearLayout.VERTICAL
-            background=bg(0xed12212a.toInt())
+            background=bg(0xf5f8fafc.toInt())
             setPadding(dp(8),dp(7),dp(8),dp(7))
         }
-        notice=label(20).apply{typeface=Typeface.DEFAULT_BOLD;maxLines=2}
-        detail=label(12).apply{setTextColor(cyan);maxLines=2}
+        notice=label(16).apply{typeface=Typeface.DEFAULT_BOLD;maxLines=1;ellipsize=android.text.TextUtils.TruncateAt.END}
+        detail=label(11).apply{setTextColor(cyan);maxLines=1;ellipsize=android.text.TextUtils.TruncateAt.END}
         visualLine=label(11).apply{
-            setTextColor(0xffc5d4db.toInt())
-            maxLines=3
+            setTextColor(0xff475569.toInt())
+            maxLines=2
             ellipsize=android.text.TextUtils.TruncateAt.END
             setOnClickListener{visualDetails()}
             contentDescription="Recognition status. Tap for full result."
         }
-        trackingLabel=label(11).apply{setTextColor(0xffa6bfc9.toInt())}
+        trackingLabel=label(11).apply{setTextColor(0xff475569.toInt())}
         progress=ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal).apply{
             isIndeterminate=true
             indeterminateTintList=android.content.res.ColorStateList.valueOf(cyan)
@@ -297,11 +301,11 @@ class MainActivity:Activity(),LocationListener,SensorEventListener {
         navCard=LinearLayout(this).apply{
             orientation=LinearLayout.HORIZONTAL
             gravity=Gravity.CENTER_VERTICAL
-            background=bg(0xf012222c.toInt())
+            background=bg(0xf5f8fafc.toInt())
             setPadding(dp(8),dp(8),dp(8),dp(8))
         }
         val description=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL}
-        destinationTitle=label(16).apply{typeface=Typeface.DEFAULT_BOLD;setTextColor(Color.WHITE)}
+        destinationTitle=label(16).apply{typeface=Typeface.DEFAULT_BOLD;setTextColor(0xff17212b.toInt())}
         destinationDetail=label(12).apply{setTextColor(cyan)}
         description.addView(destinationTitle)
         description.addView(destinationDetail)
@@ -329,7 +333,7 @@ class MainActivity:Activity(),LocationListener,SensorEventListener {
 
         panel=LinearLayout(this).apply{
             orientation=LinearLayout.HORIZONTAL
-            background=bg(0xf012222c.toInt())
+            background=bg(0xf5f8fafc.toInt())
             setPadding(dp(4),dp(4),dp(4),dp(4))
         }
         fun dock(name:String,action:()->Unit):Button{
@@ -415,7 +419,7 @@ class MainActivity:Activity(),LocationListener,SensorEventListener {
         detail.text=listOf(status,if(!connected)"Offline" else "",if(share!=null)"Sharing" else "",if(navigating && (heading==null || now()-headingAt>3000))"Calibrate compass" else "").filter{it.isNotBlank()}.joinToString("  /  ")
         val gps=freshGps()
         val gpsAccuracy=gps?.takeIf{it.hasAccuracy()}?.accuracy?.toDouble()
-        val search=if(gpsAssisted && gps!=null)"GPS ±"+(gpsAccuracy?.roundToInt()?.toString()?:"?")+"m · start R="+VisualResult.radius(gpsAccuracy).roundToInt()+"m"
+        val search=if(gpsAssisted && gps!=null)"GPS ±"+(gpsAccuracy?.roundToInt()?.toString()?:"?")+"m · start R="+(if(adaptiveRadius)maxOf(searchRadiusM,(gpsAccuracy?:0.0)*2) else searchRadiusM).roundToInt()+"m"
             else if(gpsAssisted)"GPS assist waiting" else "Visual only"
         val tracking=when{
             full->"Camera paused"
@@ -427,39 +431,53 @@ class MainActivity:Activity(),LocationListener,SensorEventListener {
         }
         val serverReport=visual?.let{result->
             val values=ArrayList<String>()
-            result.searchRadiusM?.let{values.add("R="+it.roundToInt()+" m")}
-            result.candidateCount?.let{values.add(it.toString()+" candidates")}
+            result.searchRadiusM?.let{values.add("R="+it.roundToInt()+"m")}
+            result.candidateCount?.let{values.add(it.toString()+" cand")}
             if(result.algorithmsExecuted.isNotEmpty()){
-                val names=result.algorithmsExecuted.take(5).map{when(it){
+                val names=result.algorithmsExecuted.take(4).map{when(it){
                     "gps_adaptive_filter"->"GPS"
-                    "sift_bfmatcher"->"SIFT/BF"
+                    "sift_bfmatcher"->"SIFT"
                     "geometric_verification"->"RANSAC"
                     "xfeat"->"XFeat"
                     "mixvpr"->"MixVPR"
-                    else->it.take(20)
+                    else->it.take(12)
                 }}
-                values.add(names.joinToString(" + "))
+                values.add(names.joinToString("+"))
             }
-            if(values.isEmpty())"" else "\nLast result · "+values.joinToString(" · ")
+            if(values.isEmpty())"" else " · "+values.joinToString(" · ")
         }.orEmpty()
-        visualLine.text=if(loading)"Saving offline streets / "+downloadBytes/1024+" KB" else
-            search+"\n"+(if(scanning)"Matching / "+((now()-scanStarted)/1000)+"s" else visualStatus)+serverReport
+        val locLabel=visual?.label?:visual?.possibleLabel
+        val plrNote=locLabel?.let{
+            val pct=visual?.rankingScore?.let{" / ranking score ${"%.3f".format(it)}"}.orEmpty()
+            val ver=if(visual?.decision==VisualDecision.MATCHED)"Visual match; camera pose unverified" else "Estimated suggestion"
+            " / Landmark vicinity: $it$pct ($ver)"
+        }.orEmpty()
+        visualLine.text=if(loading)"Saving offline streets · "+downloadBytes/1024+" KB" else
+            (if(scanning)"Matching · "+((now()-scanStarted)/1000)+"s" else visualStatus)+plrNote+serverReport
         visualLine.visibility=if(full && !loading && !scanning)View.GONE else View.VISIBLE
-        trackingLabel.visibility=if(full)View.GONE else View.VISIBLE
+        trackingLabel.visibility=if(!full && relative?.quality=="lost")View.VISIBLE else View.GONE
         trackingLabel.text=tracking
-        trackingLabel.setTextColor(if(relative?.quality=="lost")0xffffc174.toInt() else 0xffa6bfc9.toInt())
+        trackingLabel.setTextColor(0xffffc174.toInt())
         progress.visibility=if(scanning || loading)View.VISIBLE else View.GONE
         retryButton.visibility=if(recognitionNeedsRetry && !scanning && !full)View.VISIBLE else View.GONE
         destinationTitle.text=if(destination==null)"Choose a destination" else if(navigating)"Navigation active" else "Destination selected"
         destinationDetail.text=when{
             destination==null->if(full)"Hold the map to place a pin" else "Open the map to plan your walk"
             fix==null->"Waiting for GPS position"
-            else->(if(route.isEmpty() || next>=route.size)"Direct bearing" else "Walking route")+" / "+meters+" m"
+            route.isEmpty() || next>=route.size->"Direct bearing (no street path) · "+meters+" m"
+            else->{
+                val mins=maxOf(1,((meters?:0)/80.0).roundToInt())
+                "Walking route · "+meters+" m · ~"+mins+" min"
+            }
         }
         navAction.text=if(destination==null)"Map" else if(navigating)"Pause" else "Start"
-        map.heading=heading?.takeIf{now()-headingAt<3000}
-        map.accuracyMeters=accuracy
-        map.invalidate()
+        val newHeading=heading?.takeIf{now()-headingAt<3000}
+        val headingChanged=newHeading==null && map.heading!=null || newHeading!=null && (map.heading==null || kotlin.math.abs(WalkingMap.relative(newHeading,map.heading!!))>=1.0)
+        if(headingChanged || map.accuracyMeters!=accuracy){
+            map.heading=newHeading
+            map.accuracyMeters=accuracy
+            map.invalidate()
+        }
         drawArrow()
     }
     private fun maneuver(q:Point):String?=Guidance.turn(q,route,next,accuracy)
@@ -506,10 +524,15 @@ class MainActivity:Activity(),LocationListener,SensorEventListener {
             "Preload area around map center" to {preload()},
             "Manage offline region" to {offlineRegion()},
             "Set destination by coordinates" to {input("Destination","Latitude, longitude",""){s->val v=s.split(',');require(v.size==2);select(Point(v[0].trim().toDouble(),v[1].trim().toDouble()))}},
+            "Search map / landmarks" to {searchMap()},
+
             "Clear destination" to {clearDestination()},
+            "Error Distance / Search Radius" to {errorDistanceSettings()},
             "Look up landmark address" to {lookup()},
             "Localization settings" to {localizationSettings()},
             "Last visual result" to {visualDetails()},
+            "Debug Console" to {debugConsole()},
+            "Sensor Calibration" to {sensorCalibration()},
             "Backend address" to {configureBackend()},
             (if(prefs.contains("pendingRevoke"))"Retry link revocation" else if(share==null)"Start live sharing" else "Manage live sharing") to {sharing()},
             (if(lowPower)"Low power · on" else "Low power · off") to {lowPower=!lowPower;prefs.edit().putBoolean("lowPower",lowPower).apply();listen();camera?.frameIntervalMs=if(lowPower)350 else 150;speak(if(lowPower)"Low power enabled" else "Standard performance")},
@@ -523,6 +546,93 @@ class MainActivity:Activity(),LocationListener,SensorEventListener {
             "Restart relative tracking" to {trackingGeneration++;relative=null;speak("Relative tracking restarted. Point at a textured view.")},
             "Compass guidance" to {speak("Move phone in a figure eight away from metal")})
         AlertDialog.Builder(this).setTitle("Navigation menu").setItems(actions.keys.toTypedArray()){_,i->actions.values.elementAt(i)()}.show()
+    }
+    private fun debugConsole(){
+        val text=TextView(this).apply{
+            text=DebugLog.allText()
+            textSize=11f
+            typeface=Typeface.MONOSPACE
+            setTextIsSelectable(true)
+            setPadding(dp(14),dp(10),dp(14),dp(10))
+        }
+        val scroll=ScrollView(this).apply{addView(text)}
+        AlertDialog.Builder(this).setTitle("HVPS Debug Console")
+            .setView(scroll)
+            .setPositiveButton("Copy"){_,_->
+                val cm=getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                cm.setPrimaryClip(android.content.ClipData.newPlainText("HVPS Debug Logs",DebugLog.allText()))
+                speak("Debug logs copied")
+            }
+            .setNeutralButton("Export"){_,_->
+                val intent=Intent(Intent.ACTION_SEND).apply{
+                    type="text/plain"
+                    putExtra(Intent.EXTRA_SUBJECT,"HVPS Debug Logs")
+                    putExtra(Intent.EXTRA_TEXT,DebugLog.allText())
+                }
+                startActivity(Intent.createChooser(intent,"Export Debug Logs"))
+            }
+            .setNegativeButton("Clear"){_,_->DebugLog.clear();speak("Debug logs cleared")}
+            .show()
+    }
+    private fun sensorCalibration(){
+        val gpsInfo=freshGps()?.let{"GPS accuracy: ${it.accuracy.roundToInt()} m; fresh fix"}?:"GPS: no fresh fix"
+        val gyro=if(sensors.getDefaultSensor(Sensor.TYPE_GYROSCOPE)!=null)"Gyroscope available" else "Gyroscope unavailable"
+        val accel=if(sensors.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)!=null)"Accelerometer available" else "Accelerometer unavailable"
+        val flow=relative?.let{"Relative tracking: ${it.quality}, ${it.features} features; scale unknown"}?:"Camera tracking idle"
+        AlertDialog.Builder(this).setTitle("Sensor diagnostics")
+            .setMessage(listOf(gpsInfo,gyro,accel,flow,"Compass: move in a figure-eight away from metal. Sensor availability is not calibration. Hardware bias and fusion consistency remain unverified.").joinToString("\n\n"))
+            .setNeutralButton("Reset stored bias"){_,_->prefs.edit().remove("gyroBias").apply();speak("Stored diagnostic bias cleared")}
+            .setPositiveButton("Close",null).show()
+    }
+    private fun errorDistanceSettings(){
+        val labels=arrayOf("Automatic (adaptive GPS)","50 metres","100 metres","250 metres","500 metres","1 kilometre","2 kilometres","Custom distance")
+        val values=doubleArrayOf(100.0,50.0,100.0,250.0,500.0,1000.0,2000.0,-1.0)
+        AlertDialog.Builder(this).setTitle("Error Distance / Search Radius")
+            .setItems(labels){_,i->
+                if(values[i]<0){
+                    input("Custom Search Radius","Metres (10 - 5000)",searchRadiusM.toInt().toString()){s->
+                        val m=s.trim().toDouble().coerceIn(10.0,5000.0)
+                        searchRadiusM=m;adaptiveRadius=false
+                        prefs.edit().putFloat("searchRadiusM",m.toFloat()).putBoolean("adaptiveRadius",false).apply()
+                        speak("Search radius set to ${m.toInt()} m")
+                    }
+                }else{
+                    adaptiveRadius=(i==0)
+                    searchRadiusM=values[i]
+                    prefs.edit().putFloat("searchRadiusM",searchRadiusM.toFloat()).putBoolean("adaptiveRadius",adaptiveRadius).apply()
+                    speak("Search radius: ${labels[i]}")
+                }
+            }.show()
+    }
+    private fun searchMap(){
+        input("Search Map","Landmark, address, or place",""){query->
+            val q=query.trim()
+            if(q.isEmpty())return@input
+            dataWorker.execute{
+                val results=ArrayList<Pair<String,Point>>()
+                runCatching{
+                    val url="https://nominatim.openstreetmap.org/search?format=json&limit=5&q="+java.net.URLEncoder.encode(q,"UTF-8")
+                    val conn=java.net.URL(url).openConnection() as java.net.HttpURLConnection
+                    conn.setRequestProperty("User-Agent","HVPS-Pilot/0.1 (bd.hvps.app; Android)")
+                    conn.connectTimeout=5000;conn.readTimeout=5000
+                    val arr=org.json.JSONArray(conn.inputStream.bufferedReader().readText())
+                    conn.disconnect()
+                    for(i in 0 until arr.length()){
+                        val o=arr.getJSONObject(i)
+                        results.add(o.getString("display_name").take(60) to Point(o.getDouble("lat"),o.getDouble("lon")))
+                    }
+                }
+                runOnUiThread{
+                    if(results.isEmpty()){speak("No places found for $q");return@runOnUiThread}
+                    AlertDialog.Builder(this).setTitle("Select destination")
+                        .setItems(results.map{it.first}.toTypedArray()){_,idx->
+                            val chosen=results[idx]
+                            map.center=chosen.second
+                            select(chosen.second)
+                        }.show()
+                }
+            }
+        }
     }
     private fun configureBackend(){
         input("Backend address","HTTPS origin or private LAN http://host:port",prefs.getString("api","").orEmpty()){value->
@@ -716,9 +826,9 @@ class MainActivity:Activity(),LocationListener,SensorEventListener {
         val captured=camera?.capture{image->
             if(generation==scanGeneration && active){
                 val gps=if(gpsAssisted)freshGps() else null
-                val point=gps?.let{Point(it.latitude,it.longitude)}
-                val gpsAccuracy=gps?.takeIf{it.hasAccuracy()}?.accuracy?.toDouble()
-                val assisted=gpsAssisted
+                val point=gps?.takeIf{it.latitude.isFinite() && it.longitude.isFinite()}?.let{Point(it.latitude,it.longitude)}
+                val gpsAccuracy=gps?.takeIf{it.hasAccuracy() && it.accuracy.isFinite() && it.accuracy>=0f}?.accuracy?.toDouble()
+                val assisted=gpsAssisted && point!=null
                 val capturedAt=now()
                 visualStatus="Uploading image"
                 render()
@@ -726,7 +836,7 @@ class MainActivity:Activity(),LocationListener,SensorEventListener {
                     val response=runCatching{
                         cancellation.check()
                         val compressed=CameraPreview.compress(image)
-                        api.localize(compressed,point,gpsAccuracy,assisted,cancellation)
+                        api.localize(compressed,point,gpsAccuracy,assisted,cancellation,searchRadiusM,adaptiveRadius)
                     }
                     runOnUiThread{
                         if(generation==scanGeneration && active && !isDestroyed){
@@ -756,6 +866,7 @@ class MainActivity:Activity(),LocationListener,SensorEventListener {
                                     if(now()-capturedAt>30000)visualStatus+=" · old capture"
                                 }.onFailure{recognitionNeedsRetry=true;visualStatus="Invalid recognition response";speak(visualStatus)}
                             }.onFailure{e->
+                                DebugLog.error("SCAN","Localization failed",e)
                                 recognitionNeedsRetry=true
                                 visualStatus=if(e is ServiceException)e.message.orEmpty() else "Backend unavailable. Check the connection and retry."
                                 speak(visualStatus)

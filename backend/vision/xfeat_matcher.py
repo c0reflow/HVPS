@@ -24,7 +24,7 @@ def get_xfeat() -> tuple[Any, str | None]:
         if local_repo.exists():
             _XFEAT_MODEL = torch.hub.load(str(local_repo), "XFeat", source="local", pretrained=True, top_k=1000)
         else:
-            _XFEAT_MODEL = torch.hub.load("verlab/accelerated_features", "XFeat", pretrained=True, top_k=1000, trust_repo=True)
+            raise FileNotFoundError("Install reviewed XFeat source and weights under vision/vendor/accelerated_features; runtime downloads are disabled")
         _XFEAT_MODEL.eval()
         return _XFEAT_MODEL, None
     except Exception as exc:  # pragma: no cover - optional dependency

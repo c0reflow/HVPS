@@ -15,7 +15,9 @@ async function startTestServer(options = {}) {
   const server = createServer({
     manifestPath: FIXTURE_MANIFEST,
     cachePath: FIXTURE_CACHE,
-    usePersistentWorker: false,
+    // Exercise the deployed persistent path. Reloading both learned models in
+    // a fresh process for each form payload is not production behavior.
+    usePersistentWorker: true,
     workerTimeoutMs: 45000,
     ...options,
   });
@@ -336,4 +338,35 @@ test("QA interface FormData payload format succeeds on POST /v1/localize", async
   assert.equal(body.requestId, "qa-e2e-1");
   assert.ok(body.decisionState);
   assert.ok(Array.isArray(body.algorithmsExecuted));
+});
+
+test("Android PilotApi multipart payload format succeeds on POST /v1/localize", async (t) => {
+  const { baseUrl, close } = await startTestServer();
+  t.after(close);
+
+  const jpegBytes = fs.readFileSync(path.join(FIXTURES, "queries", "l01_query.jpg"));
+  const id = "android-e2e-1";
+  const boundary = `hvps-${id}`;
+  const field = (name, value) =>
+    Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="${name}"\r\n\r\n${value}\r\n`, "utf8");
+  const body = Buffer.concat([
+    field("requestId", id),
+    field("gpsFilter", "false"),
+    field("minRadiusM", "100"),
+    field("adaptiveRadius", "true"),
+    field("mode", "hybrid"),
+    Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="image"; filename="scan.jpg"\r\nContent-Type: image/jpeg\r\n\r\n`, "utf8"),
+    jpegBytes,
+    Buffer.from(`\r\n--${boundary}--\r\n`, "utf8"),
+  ]);
+
+  const res = await fetch(`${baseUrl}/v1/localize`, {
+    method: "POST",
+    headers: { "Content-Type": `multipart/form-data; boundary=${boundary}` },
+    body,
+  });
+  assert.equal(res.status, 200);
+  const json = await res.json();
+  assert.equal(json.requestId, id);
+  assert.ok(json.decisionState);
 });

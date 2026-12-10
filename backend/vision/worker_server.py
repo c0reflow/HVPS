@@ -50,6 +50,13 @@ def main() -> None:
                         min_radius_m=float(req.get("minRadiusM", 100.0)),
                         adaptive_radius=bool(req.get("adaptiveRadius", True)),
                     )
+                    # Availability describes this persistent worker, not only methods
+                    # selected for this request. Execution remains a separate field.
+                    out["modelAvailability"] = {
+                        "sift": hasattr(cv2, "SIFT_create"),
+                        "xfeat": get_xfeat()[0] is not None,
+                        "mixvpr": get_mixvpr()[0] is not None,
+                    }
                 elif cmd == "compare":
                     q_img = resize_gray(Path(req["image"]))
                     landmarks = load_manifest(Path(req["manifest"]))

@@ -27,13 +27,13 @@ for line in sys.stdin:
     print(json.dumps({"workerReqId": req["workerReqId"], "workerPid": os.getpid(), "status": "ok", "decisionState": "MATCHED", "source": "visual_vicinity", "landmarkId": str(radius), "lat": req.get("lat"), "lon": req.get("lon"), "uncertaintyM": req.get("accuracyM"), "adaptiveSeen": req.get("adaptiveRadius"), "gpsSeen": req.get("gpsFilter")}), flush=True)
 `;
 
-async function fixture(t) {
+async function fixture(t, startupDelayMs = 0, startupTimeoutMs = 10000) {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'hvps-worker-audit-'));
     const workerScript = path.join(dir, 'worker.py');
-    await fs.writeFile(workerScript, python);
+    await fs.writeFile(workerScript, python.replace('threading.Timer(8,', `time.sleep(${startupDelayMs / 1000})\nthreading.Timer(8,`));
     const server = createServer({
         manifestPath: fileURLToPath(new URL('../backend/data/fixtures/manifest.json', import.meta.url)),
-        workerScript, workerTimeoutMs: 1000, maxConcurrentLocalize: 4
+        workerScript, workerTimeoutMs: 1000, workerStartupTimeoutMs: startupTimeoutMs, maxConcurrentLocalize: 4
     });
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
     t.after(async () => {
@@ -103,4 +103,17 @@ test('client cancellation cannot corrupt the next queued result', { timeout: 120
     const result = await request('after-cancellation', 404);
     assert.equal(result.status, 200, JSON.stringify(result));
     assert.equal(result.body.landmarkId, '404');
+});
+
+test('worker startup does not consume its request execution deadline', { timeout: 12000 }, async t => {
+    const request = await fixture(t, 1500);
+    const result = await request('after-slow-startup', 404);
+    assert.equal(result.status, 200, JSON.stringify(result));
+    assert.equal(result.body.landmarkId, '404');
+});
+
+test('worker startup is bounded independently', { timeout: 12000 }, async t => {
+    const request = await fixture(t, 2000, 500);
+    const result = await request('startup-timeout', 404);
+    assert.equal(result.status, 504, JSON.stringify(result));
 });

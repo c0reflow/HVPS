@@ -1,4 +1,10 @@
 # Prototype 1 development queue
+
+## Final integration checkpoint
+
+The owner authorized selective review of Antigravity Android 440b3ac. Current canonical Android path is android/. See IMPLEMENTATION_AUDIT.md and FINAL_ACCEPTANCE_MATRIX.md before relying on historical completion claims. Codex owns the release/final-prototype branch and final integration; other worktrees remain preserved.
+
+Release acceptance requires an independently verified APK, actual model execution, eight worker safety checks, explicit test failures/limitations, and human phone acceptance. Custom offline shapes, complete calibration, AR and geographic offline recognition remain incomplete. No GitHub push or open-source license is authorized.
 |Owner|Task|Dependency|Acceptance|
 |---|---|---|---|
 |Antigravity|Visual localization and Node adapter|Surveyed references, separate test images|Held-out match, unrelated photo rejection, invalid input and timeout tests|

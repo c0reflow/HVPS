@@ -1,54 +1,79 @@
-# HVPS Prototype 1
+# HVPS
 
-Native Android camera HUD with GPS and heading, destination selection, walking directions over a downloaded OSM street graph, recognized landmark vicinity, foreground live sharing and relative camera tracking.
+**Where GPS estimates, vision verifies.**
 
-## Build
+HVPS is an experimental Hybrid Visual Positioning System for ordinary Android phones. Dense buildings, narrow lanes and changing landmarks in Bangladesh motivate a navigation tool that combines GPS with visual landmark evidence and explains uncertainty.
 
-The normal pinned Android project is in frontend + app. With complete dependency caches, build it with the Gradle wrapper and JDK 17.
+This prototype recognizes a landmark vicinity. It does not verify precise camera coordinates. The tagline describes the intended approach, not a measured accuracy guarantee.
 
-The current host lost several Kotlin cache artifacts after Phase 0. To build from its installed Gradle distribution without downloads, run from this repository in PowerShell.
+## Current capabilities
 
-```powershell
-./build-offline.ps1
+- Native portrait camera HUD, movable minimap, expandable map and destination selection/search.
+- GPS and heading navigation independent of the backend, with local OSM walking graph and explicit direct bearing when no route exists.
+- GPS-assisted or visual-only recognition, loading, cancellation, retry and conservative decision states.
+- Persistent host-side SIFT/BF, XFeat, RANSAC/spatial verification and MixVPR retrieval.
+- Multi-reference landmarks, estimated suggestions and fixed or adaptive candidate boundaries.
+- Digest-verified offline street archives, relative camera flow and foreground location sharing.
+
+Phone acceptance is pending. See [acceptance matrix](FINAL_ACCEPTANCE_MATRIX.md) and [limitations](docs/limitations.md). No fabricated screenshot or field accuracy percentage is included.
+
+## Architecture
+
+```mermaid
+flowchart TD
+    A[Android image and optional GPS] --> B[Persistent localization API]
+    B --> C[Candidate retrieval]
+    C --> D[SIFT XFeat and geometry]
+    B --> E[MixVPR fallback]
+    E --> D
+    D --> F[Landmark vicinity or rejection]
+    F --> A
+    A --> G[Local GPS navigation and relative tracking]
 ```
 
-This fallback compiles sources using Gradle 8.13's bundled Kotlin 2.0.21 compiler, then invokes the existing Android Gradle plugin and local AAPT2 to assemble the APK. Normal project plugin versions remain pinned. The output is frontend + app/app/build/outputs/apk/debug/app-debug.apk.
+SIFT/BF supplies classical matching, XFeat learned local evidence, MixVPR global retrieval, and RANSAC/spatial checks geometric evidence. GPS alone cannot establish recognition. Ranking scores are uncalibrated. Automatic retrieval starts at max(100m, 2 × reported GPS accuracy); a manual boundary stays fixed. Search radius is not positioning accuracy.
 
-## Backend
+See [architecture](docs/architecture/CURRENT.md), [API](docs/api/LOCALIZATION.md), [model installation](models/README.md) and [evidence](benchmarks/README.md).
 
-Use Node 22+ and the existing Python OpenCV environment. From this repository on this computer, the following preserves Antigravity's existing surveyed images outside Git.
+## Installation
 
-```powershell
-$env:HVPS_PYTHON_BIN=(Resolve-Path ../hvps-antigravity/backend/.venv/Scripts/python.exe).Path
-$env:HVPS_DATASET_DIR=(Resolve-Path ../hvps-antigravity/backend/data/survey).Path
-$env:HOST='0.0.0.0'
-$env:PORT='8080'
-# Set this to this computer's actual private LAN IPv4 address.
-$env:HVPS_PUBLIC_ORIGIN='http://YOUR-LAN-IP:8080'
-node ./run-pilot.mjs
-```
-
-For another computer, configure HVPS_DATASET_DIR to its surveyed dataset and HVPS_PYTHON_BIN to a Python environment containing opencv-python-headless and numpy. Learned matchers additionally require the backend's documented model environment. Read backend/INTEGRATION_GUIDE.md and backend/MANUAL_QA.md. Without reference data the runtime returns no_match and unknown. Synthetic fixtures are restricted to tests.
-
-## Phone demo
-
-1. Install the APK and allow camera/location permissions.
-2. In Menu, set Backend address to the host's private LAN URL and use Check backend connection.
-3. Open Localization settings to choose GPS-assisted or visual-only recognition.
-4. Capture a surveyed landmark. Progress, cancellation and retry are available. Inspect Last visual result for uncertainty and candidate information.
-5. Open the full map, long-press a destination or enter coordinates. Preload the small area around the map center to enable offline streets and local walking routes.
-6. Return to Camera to follow the heading-relative marker. Route notices use the downloaded walking graph. Beyond its coverage the app displays direct bearing.
-7. Start sharing only after consent. Send the viewer link from Menu and revoke it after the demo.
-
-The default map center is a browsing starting point. GPS position is absent until an actual fix arrives. A recognized reference marker remains separate from the phone's GPS fix. Relative camera flow has unknown metric scale.
-
-## Verification
+Use Node 22+, Python, JDK 17 and Android SDK 35/build-tools 36. See [complete setup](docs/setup/INSTALL.md).
 
 ```powershell
-node --test backend/api/server.test.mjs checks/pilot-startup.mjs
-./backend/.venv/Scripts/python.exe -m unittest discover -s backend/positioning -p test_positioning.py -v
+python -m venv backend/.venv
+backend/.venv/Scripts/python.exe -m pip install -r backend/requirements.txt
+./start-prototype.ps1 -DatasetDir 'D:/my-authorized-survey'
+cd android
+./gradlew.bat --no-daemon :app:assembleDebug
 ```
 
-Java regression sources in frontend + app/checks cover walking geometry, OSM access restrictions, optical flow and Android decision policy. AndroidClientChecks and VisualContractChecks additionally require a JVM org.json implementation to execute outside Android.
+Models and authorized survey images are installed separately. No paid map service is required. Empty survey coverage returns an explicit insufficient-data decision. build-offline.ps1 reuses existing Gradle/compiler caches; it is not a fresh-machine dependency installer.
 
-See FINAL_REPORT.md for executed tests, delivery limits and remaining physical-device acceptance.
+## Test and demonstration
+
+```powershell
+node --test checks/worker-safety.mjs
+node --test --test-concurrency=1 backend/api/server.test.mjs checks/hybrid-decisions.mjs checks/android-fixture-server.test.mjs
+backend/.venv/Scripts/python.exe -m unittest discover -s backend/vision -p test_release_contract.py -v
+node checks/production-pilot.mjs
+```
+
+Run heavy suites sequentially on low-memory computers. [Device tests](DEVICE_TEST.md) govern physical acceptance. Synthetic and laptop-screen tests demonstrate engineering behavior and visual feasibility, not measured geographic accuracy.
+
+## Repository
+
+| Path | Purpose |
+|---|---|
+| android/ | Native app and host navigation checks |
+| backend/api/ | HTTP service, admin and manual QA |
+| backend/vision/ | Retrieval, matching, geometry and persistent worker |
+| backend/positioning/ | Positioning support |
+| checks/ | Integration regressions and explicit fixture service |
+| datasets/, models/ | Authorized data and model initialization |
+| docs/, benchmarks/ | Setup, contracts, limitations and evidence |
+
+Contributions from Codex and Antigravity are preserved in source history and the integration audit. No unverified team names are added. See [changes](CHANGELOG.md) and [roadmap](docs/roadmap.md).
+
+## Publication and rights
+
+Proposed destination: **c0reflow/HVPS**, pending owner approval. Nothing has been pushed. Original HVPS code has not been assigned an open-source license. Model/image rights and historical local paths require review before publication. Read [third-party notices](THIRD_PARTY_NOTICES.md), [security](SECURITY.md) and [release report](FINAL_RELEASE_REPORT.md).

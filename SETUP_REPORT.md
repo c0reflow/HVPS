@@ -15,7 +15,7 @@ Verified host tools: Git 2.55, JDK 17.0.20.1, Gradle 8.13, SDK platform 35, Buil
 From the Codex worktree in PowerShell with JAVA_HOME pointing to the verified JDK:
 
 ```powershell
-Set-Location 'frontend + app'
+Set-Location 'android'
 .\gradlew.bat --offline --no-daemon "-Pandroid.aapt2FromMavenOverride=$env:ANDROID_HOME\build-tools\36.0.0\aapt2.exe" :app:assembleDebug
 ```
 

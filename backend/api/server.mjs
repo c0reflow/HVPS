@@ -171,8 +171,11 @@ export function createServer(options = {}) {
 
   function pumpWorkerQueue() {
     if (serverClosing || workerActive || workerQueue.length === 0) return;
-    const next = workerQueue.shift();
     const proc = ensureWorker();
+    // Model/process initialization has its own bounded deadline. Do not spend
+    // a request's execution timeout waiting for a replacement worker to start.
+    if (proc && !workerReady) return;
+    const next = workerQueue.shift();
     if (!proc || !proc.stdin || !proc.stdin.writable) {
       next.reject(new Error("worker_unavailable"));
       pumpWorkerQueue();
@@ -211,6 +214,16 @@ export function createServer(options = {}) {
     workerBuf = "";
     const proc = spawn(pythonBin, [workerScript], { stdio: ["pipe", "pipe", "pipe"] });
     workerProc = proc;
+    const startupTimer = setTimeout(() => {
+      if (workerProc !== proc || workerReady) return;
+      workerProc = null;
+      try { proc.kill(); } catch {}
+      while (workerQueue.length) {
+        workerQueue.shift().reject(Object.assign(new Error("worker_startup_timeout"), { code: "TIMEOUT" }));
+      }
+    }, options.workerStartupTimeoutMs ?? 60000);
+    startupTimer.unref();
+    proc.once("close", () => clearTimeout(startupTimer));
     // Drain stderr so bursts never block the worker pipe
     proc.stderr.resume();
     proc.stdin.on("error", () => {});
@@ -237,7 +250,9 @@ export function createServer(options = {}) {
         try {
           const msg = JSON.parse(line);
           if (!workerReady && msg.ready) {
+            clearTimeout(startupTimer);
             workerReady = true;
+            pumpWorkerQueue();
             continue;
           }
           if (!workerActive || workerActive.proc !== proc || msg.workerReqId !== workerActive.id) {
@@ -340,6 +355,7 @@ export function createServer(options = {}) {
         timestamp: new Date().toISOString(),
         landmarks: landmarks.length,
         datasetReady: landmarks.length > 0,
+        workerReady: usePersistentWorker ? workerReady : null,
       });
     }
 
@@ -357,17 +373,20 @@ export function createServer(options = {}) {
         requestId = String(form.get("requestId") ?? "").trim();
         const file = form.get("image");
         if (!requestId || !file || typeof file.arrayBuffer !== "function") {
-          return sendJson(res, 400, { requestId, status: "invalid_input" });
+          console.error(`[localize] 400 invalid_input: missing requestId or image (requestId=${requestId})`);
+          return sendJson(res, 400, { requestId, status: "invalid_input", reason: "missing_request_id_or_image" });
         }
 
         const buf = Buffer.from(await file.arrayBuffer());
         if (buf.length === 0 || buf.length > MAX_IMAGE_BYTES) {
-          return sendJson(res, 400, { requestId, status: "invalid_input" });
+          console.error(`[localize] 400 invalid_input: image size ${buf.length} (limit ${MAX_IMAGE_BYTES})`);
+          return sendJson(res, 400, { requestId, status: "invalid_input", reason: "image_size_out_of_bounds" });
         }
 
         // Verify JPEG magic bytes (FF D8 FF)
         if (buf.length < 3 || buf[0] !== 0xff || buf[1] !== 0xd8 || buf[2] !== 0xff) {
-          return sendJson(res, 400, { requestId, status: "invalid_input" });
+          console.error(`[localize] 400 invalid_input: invalid JPEG magic bytes`);
+          return sendJson(res, 400, { requestId, status: "invalid_input", reason: "invalid_jpeg_magic" });
         }
 
         let lat = null;
@@ -380,13 +399,15 @@ export function createServer(options = {}) {
           lat = Number(rawLat);
           lon = Number(rawLon);
           if (!isValidCoord(lat, lon)) {
-            return sendJson(res, 400, { requestId, status: "invalid_input" });
+            console.error(`[localize] 400 invalid_input: invalid coord lat=${rawLat} lon=${rawLon}`);
+            return sendJson(res, 400, { requestId, status: "invalid_input", reason: "invalid_coord" });
           }
         }
         if (rawAcc !== null) {
           accuracyM = Number(rawAcc);
           if (!Number.isFinite(accuracyM) || accuracyM < 0) {
-            return sendJson(res, 400, { requestId, status: "invalid_input" });
+            console.error(`[localize] 400 invalid_input: invalid accuracyM=${rawAcc}`);
+            return sendJson(res, 400, { requestId, status: "invalid_input", reason: "invalid_accuracy" });
           }
         }
 
@@ -412,7 +433,10 @@ export function createServer(options = {}) {
         const gpsFilter = !["false", "0", "off", "no"].includes(rawGpsFilter);
         const rawAdaptive = String(form.get("adaptiveRadius") ?? "true").trim().toLowerCase();
         const adaptiveRadius = !["false", "0", "off", "no"].includes(rawAdaptive);
-        const minRadiusM = Math.max(10, Number(form.get("minRadiusM") ?? 100) || 100);
+        const minRadiusM = Number(form.get("minRadiusM") ?? 100);
+        if (!Number.isFinite(minRadiusM) || minRadiusM < 10 || minRadiusM > 5000) {
+          return sendJson(res, 400, { requestId, status: "invalid_input", reason: "invalid_search_radius" });
+        }
         const debug = String(form.get("debug") ?? "false").trim().toLowerCase() === "true";
 
         if (activeLocalize >= maxConcurrentLocalize) {
@@ -427,7 +451,8 @@ export function createServer(options = {}) {
             return sendJson(res, 200, { requestId, latencyMs, ...result });
           }
           if (result.status === "invalid_input") {
-            return sendJson(res, 400, { requestId, status: "invalid_input" });
+            console.error(`[localize] 400 invalid_input: matcher returned invalid_input (${result.error ?? "unknown"})`);
+            return sendJson(res, 400, { requestId, status: "invalid_input", reason: result.error || "matcher_invalid_input" });
           }
           return sendJson(res, 200, { requestId, latencyMs, ...result });
         } finally {
@@ -437,7 +462,8 @@ export function createServer(options = {}) {
         if (err?.code === "TIMEOUT") {
           return sendJson(res, 504, { requestId, status: "timeout" });
         }
-        return sendJson(res, 400, { requestId, status: "invalid_input" });
+        console.error(`[localize] 400 invalid_input: exception ${err?.message || err}`);
+        return sendJson(res, 400, { requestId, status: "invalid_input", reason: `exception:${err?.message || "unknown"}` });
       } finally {
         if (tempFile) {
           await fsp.unlink(tempFile).catch(() => {});

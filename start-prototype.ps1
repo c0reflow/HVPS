@@ -17,10 +17,7 @@ if(!$python){$python=Join-Path $PSScriptRoot 'backend/.venv/Scripts/python.exe'}
 if(!(Test-Path -LiteralPath $python)){throw 'Set HVPS_PYTHON_BIN to the existing OpenCV Python executable'}
 & $python -c "import cv2,numpy"
 if($LASTEXITCODE){throw 'Python environment needs opencv-python-headless and numpy'}
-if(!$DatasetDir){
-    $existing=Join-Path $PSScriptRoot '../hvps-antigravity/backend/data/survey'
-    $DatasetDir=if(Test-Path -LiteralPath $existing){[IO.Path]::GetFullPath($existing)}else{Join-Path $PSScriptRoot 'backend/data/survey'}
-}
+if(!$DatasetDir){$DatasetDir=Join-Path $PSScriptRoot 'backend/data/survey'}
 $env:HVPS_PYTHON_BIN=$python
 $env:HVPS_DATASET_DIR=[IO.Path]::GetFullPath($DatasetDir)
 $env:HOST=$LanAddress

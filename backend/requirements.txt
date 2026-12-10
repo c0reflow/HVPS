@@ -1,0 +1,7 @@
+# Host environment versions observed during release audit; CPU PyTorch index is separate.
+numpy==2.5.5
+opencv-python-headless==5.1.0.95
+pillow==13.0.0
+timm==1.0.32
+torch==2.15.0
+torchvision==0.29.2

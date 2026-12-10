@@ -6,6 +6,7 @@ import argparse
 import base64
 import json
 import math
+import os
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +22,8 @@ MIN_GOOD_MATCHES = 10
 MIN_INLIERS = 20
 RATIO_THRESH = 0.75
 RANSAC_REPROJ_THRESH = 5.0
+VISUAL_WEIGHT = float(os.environ.get("HVPS_VISUAL_WEIGHT", "0.65"))
+GPS_WEIGHT = float(os.environ.get("HVPS_GPS_WEIGHT", "0.35"))
 
 
 def haversine_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
@@ -66,7 +69,7 @@ def filter_candidates(
         dist = landmark_distance_m(lm, lat, lon)
         unc = float(lm.get("uncertaintyM", 15.0))
         distances.append({"landmarkId": lm["id"], "distanceM": round(dist, 1)})
-        if dist <= radius_m + unc:
+        if dist <= radius_m:
             gps_score = max(0.2, 1.0 - (dist / ((radius_m + unc) * 1.25)))
             scored.append((lm, gps_score, dist))
     scored.sort(key=lambda item: item[2])
@@ -123,7 +126,9 @@ def match_query(
     if use_gps:
         algorithms_executed.append("gps_adaptive_filter")
     initial_radius = compute_search_radius(accuracy_m, min_radius_m, adaptive_radius) if use_gps else 0.0
-    radii = sorted({initial_radius, max(initial_radius, 250.0), max(initial_radius, 500.0)}) if use_gps else [0.0]
+    radii = (sorted({initial_radius, max(initial_radius, 250.0), max(initial_radius, 500.0)})
+             if adaptive_radius else [initial_radius]) if use_gps else [0.0]
+    active_radius = initial_radius
 
     if not all_landmarks:
         res_empty: dict[str, Any] = {
@@ -147,6 +152,9 @@ def match_query(
     max_inliers = 0
     last_rejection = "no_candidate_refs"
     evaluated_keys: set[str] = set()
+    reference_scores: list[dict[str, Any]] = []
+    weak_candidate: dict[str, Any] | None = None
+    lm_visual_agg: dict[str, dict[str, Any]] = {}
     expansion_history: list[dict[str, Any]] = []
     candidate_distances: list[dict[str, Any]] = []
     filtered_count = len(all_landmarks)
@@ -225,8 +233,35 @@ def match_query(
                         spatial_spread = float(xfeat_res["spatialCoverage"])
                     else:
                         last_rejection = (xfeat_res.get("rejectionReason") if xfeat_res else None) or (geo.rejectionReason if geo else "insufficient_good_matches")
+                        if debug:
+                            reference_scores.append({
+                                "landmarkId": lm["id"],
+                                "referenceId": key_prefix,
+                                "siftGoodMatches": len(good),
+                                "siftInliers": geo.inliers if geo else 0,
+                                "xfeatInliers": int(xfeat_res.get("inliers", 0)) if xfeat_res else 0,
+                                "rejectionReason": last_rejection,
+                            })
+                        x_inl = int(xfeat_res.get("inliers", 0)) if xfeat_res else 0
+                        s_inl = geo.inliers if geo else 0
+                        local_vis = min(1.0, max(s_inl, x_inl) / 35.0) if max(s_inl, x_inl) > 0 else min(0.35, len(good) / 35.0)
+                        agg = lm_visual_agg.setdefault(str(lm["id"]), {"lm": lm, "gpsScore": gps_score, "localVisual": 0.0, "mixvpr": 0.0})
+                        agg["localVisual"] = max(agg["localVisual"], local_vis)
+                        agg["gpsScore"] = max(agg["gpsScore"], gps_score)
+                        if use_gps and dist_m <= active_radius and (x_inl >= 8 or len(good) >= 8):
+                            w_score = min(0.45, 0.20 * min(max(x_inl, len(good)) / 20.0, 1.0) + 0.25 * gps_score)
+                            if weak_candidate is None or w_score > weak_candidate["confidence"]:
+                                weak_candidate = {
+                                    "landmarkId": lm["id"],
+                                    "label": lm["label"],
+                                    "vicinity": {"lat": lm["lat"], "lon": lm["lon"]},
+                                    "uncertaintyM": round(float(lm.get("uncertaintyM", 15.0)) * 1.5, 1),
+                                    "confidence": round(w_score, 4),
+                                    "gpsScore": round(gps_score, 4),
+                                }
                         continue
-                    confidence = min(1.0, 0.45 * min(inliers / 40.0, 1.0) + 0.25 * inlier_ratio + 0.15 * min(spatial_spread / 0.25, 1.0) + 0.15 * gps_score)
+                    visual_score = min(1.0, 0.50 * min(inliers / 40.0, 1.0) + 0.30 * inlier_ratio + 0.20 * min(spatial_spread / 0.25, 1.0))
+                    confidence = (VISUAL_WEIGHT * visual_score + GPS_WEIGHT * gps_score) if use_gps else visual_score
                     if confidence < 0.35:
                         last_rejection = "low_confidence"
                         continue
@@ -243,11 +278,15 @@ def match_query(
                             "decisionState": "GPS_CONFLICT" if gps_conflict else "MATCHED",
                             "source": "visual_vicinity",
                             "landmarkId": lm["id"],
+                            "matchedReferenceId": key_prefix,
                             "label": lm.get("label", lm["id"]),
                             "lat": lm["lat"],
                             "lon": lm["lon"],
                             "uncertaintyM": uncertainty,
                             "inliers": inliers,
+                            "visualScore": round(visual_score, 4),
+                            "gpsScore": round(gps_score, 4),
+                            "combinedScore": round(confidence, 4),
                             "gpsConflict": gps_conflict,
                             "searchRadiusM": round(active_radius, 1),
                             "candidateCount": filtered_count,
@@ -271,17 +310,99 @@ def match_query(
                 break
 
         # Bounded global MixVPR retrieval fallback if regional matching failed
-        if best is None and use_gps:
-            mixvpr_model, _ = get_mixvpr()
-            model_availability["mixvpr"] = mixvpr_model is not None
-            if mixvpr_model is not None:
-                q_bgr = cv2.imread(str(query_path))
-                if q_bgr is not None:
-                    mv = retrieve_top_k(q_bgr, manifest_path, cache_path, top_k=3)
-                    if mv.get("available") and "mixvpr" not in algorithms_executed:
-                        algorithms_executed.append("mixvpr")
+        mixvpr_model, _ = get_mixvpr()
+        model_availability["mixvpr"] = mixvpr_model is not None
+        if best is None and mixvpr_model is not None and (not use_gps or adaptive_radius):
+            q_bgr = cv2.imread(str(query_path))
+            if q_bgr is not None:
+                mv = retrieve_top_k(q_bgr, manifest_path, cache_path, top_k=3)
+                if mv.get("available") and "mixvpr" not in algorithms_executed:
+                    algorithms_executed.append("mixvpr")
+                mv_cands = mv.get("candidates", [])
+                for mc in mv_cands:
+                    lid = str(mc.get("landmarkId", ""))
+                    if lid in lm_visual_agg:
+                        lm_visual_agg[lid]["mixvpr"] = max(lm_visual_agg[lid]["mixvpr"], float(mc.get("similarity", 0.0)))
+                    else:
+                        for lm_entry in all_landmarks:
+                            if str(lm_entry["id"]) == lid:
+                                lm_visual_agg[lid] = {"lm": lm_entry, "gpsScore": 0.0, "localVisual": 0.0, "mixvpr": float(mc.get("similarity", 0.0))}
+                                break
+                if mv_cands and weak_candidate is None:
+                    top_mv = mv_cands[0]
+                    sim = float(top_mv.get("similarity", 0.0))
+                    margin = sim - float(mv_cands[1].get("similarity", 0.0)) if len(mv_cands) > 1 else sim
+                    if (sim >= 0.55 and margin >= 0.05) or (use_gps and sim >= 0.45):
+                        for lm_entry in all_landmarks:
+                            if str(lm_entry["id"]) == str(top_mv.get("landmarkId")):
+                                weak_candidate = {
+                                    "landmarkId": lm_entry["id"],
+                                    "label": lm_entry["label"],
+                                    "vicinity": {"lat": lm_entry["lat"], "lon": lm_entry["lon"]},
+                                    "uncertaintyM": round(float(lm_entry.get("uncertaintyM", 15.0)) * 1.8, 1),
+                                    "confidence": round(min(0.49, sim * 0.7), 4),
+                                    "gpsScore": 0.0,
+                                }
+                                break
+
+    def _build_plr() -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+        w_vis = 0.35
+        w_mv = 0.30 if model_availability.get("mixvpr") else 0.0
+        w_gps = 0.25 if use_gps else 0.0
+        w_tmp = 0.10
+        w_sum = w_vis + w_mv + w_gps + w_tmp
+        ranked: list[dict[str, Any]] = []
+        for lid, item in lm_visual_agg.items():
+            lv = float(item["localVisual"])
+            mv = float(item["mixvpr"])
+            gs = float(item["gpsScore"]) if use_gps else 0.0
+            ts = 0.0
+            # Never generate a visual suggestion from GPS proximity alone
+            if lv < 0.15 and mv < 0.45:
+                continue
+            r_score = (w_vis * lv + w_mv * mv + w_gps * gs + w_tmp * ts) / w_sum
+            strength = "strong" if r_score >= 0.60 else ("moderate" if r_score >= 0.35 else "weak")
+            lm_obj = item["lm"]
+            ranked.append({
+                "landmarkId": lm_obj["id"],
+                "label": lm_obj["label"],
+                "vicinity": {"lat": lm_obj["lat"], "lon": lm_obj["lon"]},
+                "rankingScore": round(r_score, 4),
+                "visualScore": round(lv, 4),
+                "mixvprSimilarity": round(mv, 4),
+                "gpsScore": round(gs, 4),
+                "temporalScore": round(ts, 4),
+                "evidenceStrength": strength,
+                "positionVerified": False,
+            })
+        ranked.sort(key=lambda x: x["rankingScore"], reverse=True)
+        return (ranked[0] if ranked else None), ranked[:5]
 
     if best is None:
+        possible_lm, ranked_cands = _build_plr()
+        if weak_candidate is not None:
+            out_unc: dict[str, Any] = {
+                "status": "no_match",
+                "decisionState": "UNCERTAIN",
+                "landmarkId": weak_candidate["landmarkId"],
+                "label": weak_candidate["label"],
+                "vicinity": weak_candidate["vicinity"],
+                "uncertaintyM": weak_candidate["uncertaintyM"],
+                "confidence": weak_candidate["confidence"],
+                "gpsScore": weak_candidate["gpsScore"],
+                "gpsConflict": False,
+                "searchRadiusM": round(active_radius, 1),
+                "candidateCount": filtered_count,
+                "algorithmsExecuted": algorithms_executed,
+                "modelAvailability": model_availability,
+                "rejectionReason": "weak_visual_with_gps_consistency",
+                "possibleLandmark": possible_lm,
+                "rankedCandidates": ranked_cands,
+                "positionVerified": False,
+            }
+            if debug:
+                out_unc["diagnostics"] = {"referenceScores": reference_scores, "decisionState": "UNCERTAIN"}
+            return out_unc
         out_no: dict[str, Any] = {
             "status": "no_match",
             "decisionState": "NO_MATCH",
@@ -291,6 +412,9 @@ def match_query(
             "algorithmsExecuted": algorithms_executed,
             "modelAvailability": model_availability,
             "rejectionReason": last_rejection,
+            "possibleLandmark": possible_lm,
+            "rankedCandidates": ranked_cands,
+            "positionVerified": False,
         }
         if debug:
             out_no["diagnostics"] = {
@@ -311,6 +435,7 @@ def match_query(
                 "expansionHistory": expansion_history,
                 "decisionState": "NO_MATCH",
                 "rejectionReason": last_rejection,
+                "referenceScores": reference_scores,
             }
         return out_no
     gps_conflict = bool(best.pop("_gpsConflict", False))

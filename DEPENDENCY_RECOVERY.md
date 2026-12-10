@@ -18,7 +18,7 @@ Native CameraX, MapLibre Native and OpenCV remain blocked by artifact availabili
 
 ## Safe recovery once artifact access is available
 
-Run the normal Gradle wrapper without --offline from frontend + app, using the existing JDK 17 and Android SDK. First verify repository DNS and HTTPS access from the same execution context. Restore the pinned Kotlin runtime/compiler artifacts before introducing native dependencies. Keep the existing APK and fallback script during dependency verification.
+Run the normal Gradle wrapper without --offline from android, using the existing JDK 17 and Android SDK. First verify repository DNS and HTTPS access from the same execution context. Restore the pinned Kotlin runtime/compiler artifacts before introducing native dependencies. Keep the existing APK and fallback script during dependency verification.
 
 System DNS/network changes require owner approval and were not attempted. A network-enabled execution context or restored dependency artifacts are required to advance the native libraries.
 
@@ -33,9 +33,9 @@ $env:ANDROID_HOME='C:\Android\Sdk'
 Resolve-DnsName repo.maven.apache.org
 Resolve-DnsName dl.google.com
 Invoke-WebRequest 'https://repo.maven.apache.org/maven2/' -Method Head
-& '.\frontend + app\gradlew.bat' -p '.\dependency-recovery' --no-daemon resolveRecovery
+& '.\android\gradlew.bat' -p '.\dependency-recovery' --no-daemon resolveRecovery
 if ($LASTEXITCODE) { throw 'Dependency recovery failed. Preserve the output for diagnosis.' }
-& '.\frontend + app\gradlew.bat' -p '.\frontend + app' --no-daemon '-Pandroid.aapt2FromMavenOverride=C:\Android\Sdk\build-tools\36.0.0\aapt2.exe' :app:assembleDebug
+& '.\android\gradlew.bat' -p '.\android' --no-daemon '-Pandroid.aapt2FromMavenOverride=C:\Android\Sdk\build-tools\36.0.0\aapt2.exe' :app:assembleDebug
 ```
 
 If Gradle reports ambiguous native variants or an unavailable artifact, preserve that error for targeted correction. The resolver configuration passed an offline `tasks --all` check in 34 seconds. Artifact resolution has not been executed successfully in the restricted environment. The resolver stages native dependencies for subsequent integration. The Android application continues to use its tested fallback until native libraries can be compiled and tested.

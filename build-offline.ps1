@@ -3,7 +3,7 @@ param(
     [string]$SdkRoot = $env:ANDROID_HOME
 )
 $ErrorActionPreference = 'Stop'
-$project = Join-Path $PSScriptRoot 'frontend + app'
+$project = Join-Path $PSScriptRoot 'android'
 if (!$GradleHome) {
     $launcher = Get-ChildItem "$env:USERPROFILE\.gradle\wrapper\dists\gradle-8.13-bin" -Filter gradle.bat -Recurse | Select-Object -First 1
     if (!$launcher) { throw 'Cached Gradle 8.13 is required' }

@@ -1,0 +1,8 @@
+{
+  "private_key_blocks": 0,
+  "github_token_shapes": 0,
+  "aws_access_key_shapes": 0,
+  "absolute_windows_paths": 14,
+  "scope": "All reachable Git history, pattern-only scan; not a guarantee of no secrets or private information.",
+  "action": "Review historical local paths before public publication. No history rewrite performed."
+}

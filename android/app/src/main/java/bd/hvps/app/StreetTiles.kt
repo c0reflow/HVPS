@@ -13,10 +13,10 @@ import kotlin.math.*
 
 /** Standard OSM tiles are requested only for the visible viewport. Region downloads use raw OSM data. */
 class StreetTiles(private val context:Context,private val redraw:()->Unit) {
-    private val memory=object:LruCache<String,Bitmap>(3*1024*1024){override fun sizeOf(key:String,value:Bitmap)=value.byteCount}
+    private val memory=object:LruCache<String,Bitmap>(16*1024*1024){override fun sizeOf(key:String,value:Bitmap)=value.byteCount}
     private val pending=mutableSetOf<String>()
-    private val retry=android.util.LruCache<String,Long>(96)
-    private val io=Executors.newSingleThreadExecutor()
+    private val retry=android.util.LruCache<String,Long>(128)
+    private val io=Executors.newFixedThreadPool(3)
     private val main=Handler(Looper.getMainLooper())
     private val paint=Paint(Paint.FILTER_BITMAP_FLAG)
     private var closed=false
@@ -45,17 +45,19 @@ class StreetTiles(private val context:Context,private val redraw:()->Unit) {
             }
         }
         visible=keys
-        for(key in missing){if(pending.size>=3)break
+        for(key in missing){if(pending.size>=8)break
             if(key in pending || (retry.get(key)?:0)>SystemClock.elapsedRealtime())continue
             pending.add(key)
             io.execute{
-                val image=if(key !in visible)null else runCatching{
+                val image=if(key !in visible)null else try{
                     val conn=URL("https://tile.openstreetmap.org/"+key+".png").openConnection() as HttpURLConnection
                     try{conn.setRequestProperty("User-Agent","HVPS-Pilot/0.1 (bd.hvps.app; Android)")
                         conn.connectTimeout=4000;conn.readTimeout=5000
-                        if(conn.responseCode==200)conn.inputStream.use{BitmapFactory.decodeStream(it)} else null
+                        val code=conn.responseCode
+                        if(code==200)conn.inputStream.use{BitmapFactory.decodeStream(it)}
+                        else{DebugLog.add("TILE","HTTP $code for $key");null}
                     }finally{conn.disconnect()}
-                }.getOrNull()
+                }catch(e:Exception){DebugLog.error("TILE","Failed $key",e);null}
                 main.post{pending.remove(key);if(!closed){
                     if(image!=null)memory.put(key,image) else if(key in visible)retry.put(key,SystemClock.elapsedRealtime()+60000)
                     redraw()

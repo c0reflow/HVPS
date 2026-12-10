@@ -28,11 +28,11 @@ class ScanCancellation {
     }
 }
 
-class ServiceException(val statusCode: Int, val serverStatus: String) :
+class ServiceException(val statusCode: Int, val serverStatus: String, val reason: String = "") :
     IllegalArgumentException(when (statusCode) {
         503 -> "Localization service busy. Retry shortly."
         504 -> "Recognition timed out. Retry the scan."
-        400 -> "Service rejected the image or location data."
+        400 -> if (reason.isNotBlank()) "Rejected: $reason" else "Service rejected the image or location data."
         else -> "Service unavailable (HTTP $statusCode)"
     })
 
@@ -93,8 +93,10 @@ class PilotApi(input: String) {
                 }
             }
             cancellation?.check()
-            val result = runCatching { JSONObject(out.toString("UTF-8")) }.getOrNull()
-            if (code !in 200..299) throw ServiceException(code, result?.optString("status").orEmpty())
+            val raw = out.toString("UTF-8")
+            val result = runCatching { JSONObject(raw) }.getOrNull()
+            DebugLog.add("HTTP", "$method -> HTTP $code")
+            if (code !in 200..299) throw ServiceException(code, result?.optString("status").orEmpty(), result?.optString("reason").orEmpty())
             return result ?: throw IllegalArgumentException("Invalid service response")
         } finally {
             conn.disconnect()
@@ -107,7 +109,9 @@ class PilotApi(input: String) {
         fix: Point?,
         accuracy: Double?,
         gpsAssisted: Boolean = true,
-        cancellation: ScanCancellation = ScanCancellation()
+        cancellation: ScanCancellation = ScanCancellation(),
+        minRadiusM: Double = 100.0,
+        adaptiveRadius: Boolean = true
     ): JSONObject {
         require(image.isNotEmpty() && image.size <= 2_000_000) { "Image exceeds capture limit" }
         val id = UUID.randomUUID().toString()
@@ -119,8 +123,8 @@ class PilotApi(input: String) {
         }
         field("requestId", id)
         field("gpsFilter", gpsAssisted.toString())
-        field("minRadiusM", "100")
-        field("adaptiveRadius", "true")
+        field("minRadiusM", minRadiusM.toInt().coerceAtLeast(10).toString())
+        field("adaptiveRadius", adaptiveRadius.toString())
         field("mode", "hybrid")
         if (gpsAssisted && fix != null) {
             field("lat", fix.lat.toString())
@@ -130,8 +134,12 @@ class PilotApi(input: String) {
         text("--$boundary\r\nContent-Disposition: form-data; name=\"image\"; filename=\"scan.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n")
         out.write(image)
         text("\r\n--$boundary--\r\n")
+        val t0 = System.currentTimeMillis()
+        DebugLog.add("LOCALIZE_REQ", "requestId=$id endpoint=$base/v1/localize gpsFilter=$gpsAssisted lat=${fix?.lat} lon=${fix?.lon} acc=$accuracy imageBytes=${image.size}")
         val result = request("/v1/localize", "POST", out.toByteArray(),
             "multipart/form-data; boundary=$boundary", cancellation = cancellation)
+        val dt = System.currentTimeMillis() - t0
+        DebugLog.add("LOCALIZE_RES", "requestId=$id latencyMs=$dt decision=${result.optString("decisionState")} algos=${result.optJSONArray("algorithmsExecuted")} models=${result.optJSONObject("modelAvailability")}")
         require(result.getString("requestId") == id) { "Mismatched scan response" }
         return result
     }
