@@ -195,7 +195,10 @@ test("Empty dataset startup returns no_match, unknown, and respects publicOrigin
   form.set("image", new Blob([imgBytes], { type: "image/jpeg" }), "l01_query.jpg");
   const locRes = await fetch(`${baseUrl}/v1/localize`, { method: "POST", body: form });
   assert.equal(locRes.status, 200);
-  assert.deepEqual(await locRes.json(), { requestId: "req-empty-1", status: "no_match" });
+  const locBody = await locRes.json();
+  assert.equal(locBody.requestId, "req-empty-1");
+  assert.equal(locBody.status, "no_match");
+  assert.equal(locBody.decisionState, "INSUFFICIENT_REFERENCE_DATA");
 
   const addrRes = await fetch(`${baseUrl}/v1/address?lat=23.7301&lon=90.4201`);
   assert.equal(addrRes.status, 200);
