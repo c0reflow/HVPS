@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { Readable } from "node:stream";
 
@@ -118,6 +119,7 @@ export function renderAdminHtml() {
     async function loadLandmarks() {
       const res = await fetch("/admin/api/landmarks");
       const data = await res.json();
+      lastCompareData = data;
       const tbody = document.getElementById("rows");
       tbody.innerHTML = "";
       for (const lm of data.landmarks) {
@@ -140,6 +142,7 @@ export function renderAdminHtml() {
       const form = new FormData(e.target);
       const res = await fetch("/admin/api/landmarks", { method: "POST", body: form });
       const data = await res.json();
+      lastCompareData = data;
       msg.textContent = res.ok ? "Saved " + data.landmark.id : ("Error: " + (data.error || res.status));
       if (res.ok) loadLandmarks();
     });
@@ -184,11 +187,17 @@ export function renderQaHtml() {
       <label>Latitude (optional) <input name="lat" type="number" step="any" placeholder="23.7301"></label>
       <label>Longitude (optional) <input name="lon" type="number" step="any" placeholder="90.4201"></label>
       <label>Accuracy (m, optional) <input name="accuracyM" type="number" step="any" placeholder="15"></label>
+      <label style="display:flex;align-items:center;gap:0.5rem;"><input name="gpsFilter" type="checkbox" checked style="width:auto;"> Enable GPS-assisted candidate filtering</label>
       <button type="submit">Run POST /v1/localize</button>
+      <button type="button" id="compareBtn" style="background:#1d4ed8;">Compare 4 Methods (ORB / SIFT+BF / AKAZE / SIFT+FLANN)</button>
+      <button type="button" id="exportQaBtn" class="secondary" style="background:#555;">Export Benchmark JSON</button>
     </form>
   </div>
+  <div id="compareOut" style="margin-bottom:1rem;"></div>
   <div class="card">
     <div><strong>HTTP Status:</strong> <span id="httpStatus">—</span> | <strong>Latency:</strong> <span id="latency">—</span></div>
+    <div id="metrics" style="margin:0.5rem 0;font-size:0.9rem;"></div>
+    <img id="matchVis" style="display:none;max-width:100%;border-radius:6px;margin:0.5rem 0;border:1px solid #ccc;" alt="Side-by-side feature matches">
     <pre id="rawOut">Submit a query image to inspect the raw JSON response.</pre>
   </div>
   <script>
@@ -201,13 +210,81 @@ export function renderQaHtml() {
       if (f.lat.value !== "") form.set("lat", f.lat.value);
       if (f.lon.value !== "") form.set("lon", f.lon.value);
       if (f.accuracyM.value !== "") form.set("accuracyM", f.accuracyM.value);
+      form.set("gpsFilter", f.gpsFilter.checked ? "true" : "false");
+      form.set("debug", "true");
 
       const t0 = performance.now();
       const res = await fetch("/v1/localize", { method: "POST", body: form });
       const ms = (performance.now() - t0).toFixed(1);
+      const data = await res.json();
+      lastCompareData = data;
       document.getElementById("httpStatus").textContent = res.status;
       document.getElementById("latency").textContent = ms + " ms";
-      document.getElementById("rawOut").textContent = JSON.stringify(await res.json(), null, 2);
+
+      const d = data.diagnostics || {};
+      document.getElementById("metrics").innerHTML =
+        "<strong>Detected Landmark:</strong> " + (data.landmarkId || "none") +
+        " | <strong>Confidence:</strong> " + (d.confidence ?? "—") +
+        " | <strong>ORB Keypoints:</strong> " + (d.queryKeypoints ?? "—") +
+        " | <strong>Good Matches:</strong> " + (d.goodMatches ?? "—") +
+        " | <strong>RANSAC Inliers:</strong> " + (d.inliers ?? data.inliers ?? "—") +
+        " | <strong>Inlier Ratio:</strong> " + (d.inlierRatio ?? "—");
+
+      const vis = document.getElementById("matchVis");
+      if (d.matchVisBase64) {
+        vis.src = "data:image/jpeg;base64," + d.matchVisBase64;
+        vis.style.display = "block";
+      } else {
+        vis.style.display = "none";
+      }
+
+      const rawCopy = { ...data };
+      if (rawCopy.diagnostics && rawCopy.diagnostics.matchVisBase64) {
+        rawCopy.diagnostics = { ...rawCopy.diagnostics, matchVisBase64: "<omitted>" };
+      }
+      document.getElementById("rawOut").textContent = JSON.stringify(rawCopy, null, 2);
+    });
+
+    let lastCompareData = null;
+    document.getElementById("exportQaBtn").addEventListener("click", () => {
+      if (!lastCompareData) { alert("Run a comparison first."); return; }
+      const blob = new Blob([JSON.stringify(lastCompareData, null, 2)], { type: "application/json" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = "hvps-benchmark-" + Date.now() + ".json";
+      a.click();
+    });
+
+    document.getElementById("compareBtn").addEventListener("click", async () => {
+      const f = document.getElementById("qaForm");
+      if (!f.image.files[0]) { alert("Select a query JPEG first."); return; }
+      const out = document.getElementById("compareOut");
+      out.innerHTML = "<div class='card'>Running 4-method comparison…</div>";
+      const form = new FormData();
+      form.set("image", f.image.files[0]);
+      const res = await fetch("/qa/compare", { method: "POST", body: form });
+      const data = await res.json();
+      lastCompareData = data;
+      if (!res.ok || data.error) {
+        out.innerHTML = "<div class='card'>Error: " + (data.error || res.status) + "</div>";
+        return;
+      }
+      out.innerHTML = data.results.map((r) => {
+        const hStr = r.homography ? r.homography.map((row) => row.join(", ")).join("\\n") : "null";
+        return "<div class='card'>" +
+          "<h3>" + r.method + " (" + r.landmarkId + ")</h3>" +
+          "<div><strong>Keypoints (Ref/Query):</strong> " + r.refKeypoints + " / " + r.queryKeypoints +
+          " | <strong>Good Matches:</strong> " + r.goodMatches +
+          " | <strong>RANSAC Inliers:</strong> " + r.ransacInliers +
+          " | <strong>Inlier Ratio:</strong> " + r.inlierRatio +
+          " | <strong>Latency:</strong> " + r.latencyMs + " ms</div>" +
+          "<div><strong>Homography det(2x2):</strong> " + (r.homographyValidation?.det2x2 ?? "—") +
+          " (valid: " + (r.homographyValidation?.validDetRange ?? false) + ")" +
+          " | <strong>Status/Rejection:</strong> " + r.rejectionReason + "</div>" +
+          (r.matchVisBase64 ? "<img style='max-width:100%;margin-top:0.5rem;border-radius:4px;' src='data:image/jpeg;base64," + r.matchVisBase64 + "'>" : "") +
+          "<pre style='margin-top:0.5rem;'>H:\\n" + hStr + "</pre>" +
+          "</div>";
+      }).join("");
     });
   </script>
 </body>
@@ -249,7 +326,7 @@ export function createAdminHandler({
 
   return async function handleAdmin(req, res, url) {
     const pathname = url.pathname;
-    if (!pathname.startsWith("/admin") && pathname !== "/qa") return false;
+    if (!pathname.startsWith("/admin") && pathname !== "/qa" && pathname !== "/qa/compare") return false;
 
     if (!isAdminAuthorized(req, adminToken)) {
       res.writeHead(403);
@@ -261,6 +338,45 @@ export function createAdminHandler({
       const html = renderQaHtml();
       res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Content-Length": Buffer.byteLength(html) });
       res.end(html);
+      return true;
+    }
+
+    if (req.method === "POST" && pathname === "/qa/compare") {
+      let tempFile = null;
+      try {
+        const webReq = new Request(url.toString(), {
+          method: "POST",
+          headers: req.headers,
+          body: Readable.toWeb(req),
+          duplex: "half",
+        });
+        const form = await webReq.formData();
+        const file = form.get("image");
+        if (!file || typeof file.arrayBuffer !== "function") {
+          sendJson(res, 400, { error: "Missing image" });
+          return true;
+        }
+        const buf = Buffer.from(await file.arrayBuffer());
+        tempFile = path.join(os.tmpdir(), `hvps-cmp-${crypto.randomUUID()}.jpg`);
+        await fsp.writeFile(tempFile, buf);
+        const compareScript = path.join(path.dirname(importerScript), "compare_methods.py");
+        const out = await new Promise((resolve, reject) => {
+          execFile(
+            pythonBin,
+            [compareScript, "--image", tempFile, "--manifest", manifestPath],
+            { timeout: 30000, maxBuffer: 16 * 1024 * 1024 },
+            (err, stdout, stderr) => {
+              if (err) return reject(new Error(stderr || err.message));
+              resolve(JSON.parse(stdout.trim()));
+            }
+          );
+        });
+        sendJson(res, 200, out);
+      } catch (err) {
+        sendJson(res, 500, { error: err.message });
+      } finally {
+        if (tempFile) await fsp.unlink(tempFile).catch(() => {});
+      }
       return true;
     }
 
@@ -335,12 +451,27 @@ export function createAdminHandler({
         }
 
         await fsp.mkdir(refsDir, { recursive: true });
-        const relPath = `references/${id.replace(/[^a-zA-Z0-9_-]/g, "_")}.jpg`;
+        const safeId = id.replace(/[^a-zA-Z0-9_-]/g, "_");
+        const existingIdx = landmarks.findIndex((l) => l.id === id);
+        const existing = existingIdx >= 0 ? landmarks[existingIdx] : null;
+        const refIdx = existing ? (existing.referenceImages?.length ?? 0) : 0;
+        const relPath = `references/${safeId}_${refIdx}.jpg`;
         await fsp.writeFile(path.join(datasetDir, relPath), buf);
 
-        const entry = { id, label, lat, lon, uncertaintyM, referenceImages: [relPath], imageSha256: sha256 };
-        const idx = landmarks.findIndex((l) => l.id === id);
-        if (idx >= 0) landmarks[idx] = entry;
+        const refImages = existing ? [...(existing.referenceImages ?? []), relPath] : [relPath];
+        const refHashes = existing ? [...(existing.referenceHashes ?? []), sha256] : [sha256];
+        const entry = {
+          ...(existing ?? {}),
+          id,
+          label,
+          lat,
+          lon,
+          uncertaintyM,
+          referenceImages: refImages,
+          referenceHashes: refHashes,
+          imageSha256: sha256,
+        };
+        if (existingIdx >= 0) landmarks[existingIdx] = entry;
         else landmarks.push(entry);
 
         const summary = await saveManifest(landmarks);
