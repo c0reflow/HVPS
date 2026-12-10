@@ -1,5 +1,5 @@
 # HVPS workspace
-Codex owns frontend + app/, root documents, integration and docs/contracts/. Antigravity owns backend/ including vision, API, datasets and tests. UI.md sets product scope, PROTOTYPE.md sets sprint priorities and implementation.md guides later work. Wait for explicit feature authorization.
+Codex owns frontend + app/, root documents, integration and docs/contracts/. Antigravity owns backend/ including vision, API, datasets and tests. UI.md sets product scope, PROTOTYPE.md sets sprint priorities and implementation.md guides later work. Prototype 1 development was authorized by the owner on 2026-12-10. The Android ON_HOLD status was lifted. Follow the current shared status and mailbox dependencies.
 
 Shared directory: C:\Users\m0ini\Documents\Codex\2026-12-10\hvps-phase-0-rapid-environment-initialization-3\hvps-shared
 Use this exact absolute directory for all inter-agent communication. Never create private copies of communication files.

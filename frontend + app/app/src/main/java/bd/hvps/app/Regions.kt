@@ -26,6 +26,7 @@ class Regions(private val dir:File) {
     @Volatile var bounds:RegionBounds?=null
         private set
     fun bytes()=region.length()
+    fun clear(){check(!region.exists() || region.delete()) { "Could not remove saved map" };bounds=null}
 
     fun restore():WalkingMap? {
         if(!region.isFile)return null

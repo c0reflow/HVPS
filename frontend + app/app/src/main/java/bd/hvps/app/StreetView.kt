@@ -15,6 +15,8 @@ class StreetView(context:Context):View(context){
     var graph:WalkingMap?=null
     var fix:Point?=null
     var destination:Point?=null
+    var landmark:Point?=null
+    var landmarkUncertainty:Double?=null
     var route:List<Point> = emptyList()
     var onPick:(Point)->Unit={}
     var onExpand:()->Unit={}
@@ -49,6 +51,14 @@ class StreetView(context:Context):View(context){
         if(!visible){p.color=0xffb9cad2.toInt();p.textSize=11*d;c.drawText("Map unavailable here",10*d,height*0.32f,p)}
         line(c,route.asSequence(),0xff55eee2.toInt(),4f)
         fun dot(q:Point?,color:Int){if(q==null)return;p.color=Color.BLACK;c.drawCircle(x(q),y(q),8*d,p);p.color=color;c.drawCircle(x(q),y(q),5*d,p)}
+        landmark?.let{q->
+            landmarkUncertainty?.let{uncertainty->
+                p.color=0x3342e0ce;p.style=Paint.Style.FILL
+                c.drawCircle(x(q),y(q),(uncertainty/scale*d).toFloat().coerceAtMost(width.toFloat()*2),p)
+            }
+            p.color=0xffbb9cff.toInt();p.style=Paint.Style.STROKE;p.strokeWidth=2*d
+            c.drawRect(x(q)-7*d,y(q)-7*d,x(q)+7*d,y(q)+7*d,p);p.style=Paint.Style.FILL
+        }
         dot(fix,0xff55eee2.toInt());dot(destination,0xffffbe69.toInt())
         if(full){p.color=Color.WHITE;p.strokeWidth=d;c.drawLine(width/2f-6*d,height/2f,width/2f+6*d,height/2f,p);c.drawLine(width/2f,height/2f-6*d,width/2f,height/2f+6*d,p)}
         p.color=0xde14222c.toInt();c.drawRect(0f,height-21*d,157*d,height.toFloat(),p);p.color=Color.WHITE;p.textSize=10*d;c.drawText("© OpenStreetMap contributors",7*d,height-7*d,p)
