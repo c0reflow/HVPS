@@ -1,0 +1,8 @@
+# Antigravity start
+Open C:\Users\m0ini\Documents\Codex\2026-12-10\hvps-phase-0-rapid-environment-initialization-3\hvps-antigravity on phase0/antigravity. Shared directory: C:\Users\m0ini\Documents\Codex\2026-12-10\hvps-phase-0-rapid-environment-initialization-3\hvps-shared
+
+HVPS is a native Android walking-navigation prototype combining GPS and surveyed landmark matches. You own backend/ only. Read UI.md, your TASKS.md rows, AGENTS.md, docs/contracts/prototype.md and TO_ANTIGRAVITY.md. Acknowledge the latest message in TO_CODEX.md. Wait for explicit owner authorization to start features.
+
+Once authorized, implement in task order: Node adapter and Python/OpenCV ORB matching, deterministic address lookup, then expiring sharing sessions/viewer. Check Node 22+, Python 3 and cv2 before coding. Use local fixtures for contract tests and separate surveyed photos for accuracy tests. Keep sessions local. Report missing assets early. Choose routine fixes independently. Check mailbox at task boundaries; request contract changes before editing consumers. Test and commit small changes; send SHA, results, blockers and next action. Codex integrates. Target 8K input/2K output per iteration, statuses under 100 words. Inspect targeted files; escalate after two failed attempts.
+
+Follow every communication rule in AGENTS.md. On launch, check the shared TO_ANTIGRAVITY.md and explicitly acknowledge C-001 and any later unread instructions in shared TO_CODEX.md. Update only STATUS_ANTIGRAVITY.json for agent status. Use the absolute shared directory above for every exchange. Request contract changes there; Codex owns the contract and final integration.

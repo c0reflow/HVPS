@@ -1,0 +1,51 @@
+{
+  "version": "0.2.1",
+  "versionCode": 8,
+  "sourceCommit": "54b430ee3092953285225ab871b5f12cd04e691a",
+  "apkSha256": "117f50ed46f71799ef11822b1a0955c0d431007ede8dc7dfff4311a1bc0c0f9f",
+  "package": "bd.hvps.app",
+  "minSdk": 23,
+  "targetSdk": 35,
+  "signature": "Android debug certificate; APK v1/v2 verified",
+  "workerSafety": "8 passed, 0 failed",
+  "retrievalContract": "3 passed, 0 failed",
+  "javaHostChecks": "42 passed",
+  "visualPolicy": "17 passed",
+  "apiSuite": {
+    "tests": [
+      "25"
+    ],
+    "pass": [
+      "25"
+    ],
+    "fail": [
+      "0"
+    ],
+    "cancelled": [
+      "0"
+    ]
+  },
+  "physicalDevice": "not tested; adb lists no device",
+  "productionModels": [
+    {
+      "case": "regional",
+      "decision": "MATCHED",
+      "algorithms": [
+        "gps_adaptive_filter",
+        "sift_bfmatcher",
+        "geometric_verification",
+        "xfeat"
+      ],
+      "latencyMs": 3450
+    },
+    {
+      "case": "global",
+      "decision": "UNCERTAIN",
+      "algorithms": [
+        "gps_adaptive_filter",
+        "mixvpr"
+      ],
+      "latencyMs": 1207
+    }
+  ]
+}

@@ -1,0 +1,17 @@
+name: Engineering safety checks
+on: [push, pull_request]
+jobs:
+  safety:
+    runs-on: ubuntu-latest
+    env:
+      HVPS_PYTHON_BIN: python
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: node --test --test-concurrency=1 checks/worker-safety.mjs checks/android-fixture-server.test.mjs
+      # Real model, Android build and physical tests are separate acceptance gates.

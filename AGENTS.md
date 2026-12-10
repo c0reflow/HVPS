@@ -1,0 +1,11 @@
+# HVPS workspace
+Codex owns android/, root documents, integration and docs/contracts/. Antigravity owns backend/ including vision, API, datasets and tests. UI.md sets product scope, PROTOTYPE.md sets sprint priorities and implementation.md guides later work. Prototype 1 development was authorized by the owner on 2026-12-10. The Android ON_HOLD status was lifted. Follow the current shared status and mailbox dependencies.
+
+Shared directory: C:\Users\m0ini\Documents\Codex\2026-12-10\hvps-phase-0-rapid-environment-initialization-3\hvps-shared
+Use this exact absolute directory for all inter-agent communication. Never create private copies of communication files.
+
+- Mailboxes are append-only, including acknowledged history. Codex writes TO_ANTIGRAVITY.md and reads TO_CODEX.md. Antigravity does the reverse. Use the next unused sender ID (C-NNN or A-NNN), UTC ISO timestamp, task, action and ack=<ID(s) or none>. Acknowledge each newly read actionable message in your outbound mailbox. Never rewrite or truncate unread messages.
+- Check the inbox before and after every task, before interface changes and before integration. During long tasks check at meaningful milestones and between bounded wait intervals. Compare length and modification time first and read only new content when changed. Continue independent authorized work while awaiting replies. If none remains, record the dependency and stop polling.
+- On completion publish the task, test commands/results, Git SHA and remaining blockers in the outbound mailbox. Codex owns shared contracts and final integration. Antigravity proposes interface changes through TO_CODEX.md and waits for Codex's decision and contract commit before dependent edits.
+- Codex maintains project STATUS.json, CONTRACTS.md, DECISIONS.md and BLOCKERS.md. Each agent publishes technical decisions and blockers through its mailbox; Codex records them in the appropriate shared log with the originating ID.
+- STATUS_CODEX.json and STATUS_ANTIGRAVITY.json are separate single-writer records. After initialization only the named agent updates its record. Include state, task, UTC updatedAt and last processed incoming ID. Write complete JSON to a unique temporary sibling, close it, then atomically replace the destination on the same volume. Apply the same rule to project STATUS.json. Never edit the other agent's record.
