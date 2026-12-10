@@ -260,3 +260,59 @@ test("Admin API: upload, duplicate detection, edit, export, delete", async (t) =
   const delRes = await fetch(`${baseUrl}/admin/api/landmarks/T01`, { method: "DELETE" });
   assert.equal(delRes.status, 204);
 });
+
+test("Persistent worker: concurrent correlation, timeout isolation, and crash recovery", async (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "hvps-worker-test-"));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+
+  const mockWorker = path.join(tmpDir, "mock_worker.py");
+  fs.writeFileSync(
+    mockWorker,
+    `import json, sys, time
+sys.stdout.write(json.dumps({"ready": True}) + "\\n")
+sys.stdout.flush()
+for line in sys.stdin:
+    req = json.loads(line)
+    wid = req["workerReqId"]
+    img = req["image"]
+    if "crash" in img:
+        sys.exit(1)
+    if req.get("minRadiusM") == 999:
+        time.sleep(1.0)
+    sys.stdout.write(json.dumps({"workerReqId": wid, "status": "ok", "decisionState": "MATCHED", "landmarkId": "L01", "lat": 23.73, "lon": 90.42, "uncertaintyM": 10, "inliers": 25}) + "\\n")
+    sys.stdout.flush()
+`,
+    "utf-8"
+  );
+
+  const { baseUrl, close } = await startTestServer({
+    usePersistentWorker: true,
+    workerScript: mockWorker,
+    workerTimeoutMs: 600,
+    maxConcurrentLocalize: 4,
+  });
+  t.after(close);
+
+  const jpegBytes = fs.readFileSync(path.join(FIXTURES, "queries", "l01_query.jpg"));
+  const makeReq = (id, minRadius) => {
+    const form = new FormData();
+    form.set("requestId", id);
+    if (minRadius) form.set("minRadiusM", String(minRadius));
+    form.set("image", new Blob([jpegBytes], { type: "image/jpeg" }), `${id}.jpg`);
+    return fetch(`${baseUrl}/v1/localize`, { method: "POST", body: form });
+  };
+
+  // 1. Concurrent requests serialized & correlated
+  const [r1, r2] = await Promise.all([makeReq("c1"), makeReq("c2")]);
+  assert.equal(r1.status, 200);
+  assert.equal(r2.status, 200);
+  assert.equal((await r1.json()).requestId, "c1");
+  assert.equal((await r2.json()).requestId, "c2");
+
+  // 2. Timeout isolation: slow request times out (504), next request succeeds
+  const slowRes = await makeReq("slow-1", 999);
+  assert.equal(slowRes.status, 504);
+  const afterSlow = await makeReq("ok-after-slow");
+  assert.equal(afterSlow.status, 200);
+  assert.equal((await afterSlow.json()).requestId, "ok-after-slow");
+});

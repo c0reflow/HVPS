@@ -118,7 +118,7 @@ export function createServer(options = {}) {
   const cachePath = options.cachePath ?? DEFAULT_CACHE;
   const pythonBin = options.pythonBin ?? DEFAULT_PYTHON;
   const matcherScript = path.join(BACKEND_ROOT, "vision", "matcher.py");
-  const workerScript = path.join(BACKEND_ROOT, "vision", "worker_server.py");
+  const workerScript = options.workerScript ?? path.join(BACKEND_ROOT, "vision", "worker_server.py");
   const usePersistentWorker = options.usePersistentWorker ?? true;
   const shareTtlMs = options.shareTtlMs ?? SHARE_TTL_MS;
   const workerTimeoutMs = options.workerTimeoutMs ?? WORKER_TIMEOUT_MS;
@@ -165,13 +165,52 @@ export function createServer(options = {}) {
   let workerProc = null;
   let workerReady = false;
   let workerBuf = "";
-  let workerPending = null;
+  let workerActive = null;
+  const workerQueue = [];
+
+  function pumpWorkerQueue() {
+    if (workerActive || workerQueue.length === 0) return;
+    const next = workerQueue.shift();
+    const proc = ensureWorker();
+    if (!proc || !proc.stdin.writable) {
+      next.reject(new Error("worker_unavailable"));
+      pumpWorkerQueue();
+      return;
+    }
+    const timer = setTimeout(() => {
+      if (workerActive && workerActive.id === next.id) {
+        const timedOut = workerActive;
+        workerActive = null;
+        // Isolate timeout: kill stuck worker so late response cannot leak
+        if (workerProc) {
+          workerProc.kill();
+          workerProc = null;
+          workerReady = false;
+        }
+        timedOut.reject(Object.assign(new Error("timeout"), { code: "TIMEOUT" }));
+        pumpWorkerQueue();
+      }
+    }, workerTimeoutMs);
+    workerActive = { ...next, timer };
+    proc.stdin.write(JSON.stringify({ ...next.payload, workerReqId: next.id }) + "\n");
+  }
 
   function ensureWorker() {
     if (workerProc) return workerProc;
     workerReady = false;
     workerBuf = "";
     workerProc = spawn(pythonBin, [workerScript], { stdio: ["pipe", "pipe", "pipe"] });
+    workerProc.on("error", (err) => {
+      workerProc = null;
+      workerReady = false;
+      if (workerActive) {
+        const active = workerActive;
+        workerActive = null;
+        clearTimeout(active.timer);
+        active.reject(err);
+      }
+      pumpWorkerQueue();
+    });
     workerProc.stdout.on("data", (chunk) => {
       workerBuf += chunk.toString("utf-8");
       let nl;
@@ -185,12 +224,16 @@ export function createServer(options = {}) {
             workerReady = true;
             continue;
           }
-          if (workerPending) {
-            const { resolve, timer } = workerPending;
-            workerPending = null;
-            clearTimeout(timer);
-            resolve(msg);
+          if (!workerActive || msg.workerReqId !== workerActive.id) {
+            // Late or mismatched response: reject/ignore safely
+            continue;
           }
+          const active = workerActive;
+          workerActive = null;
+          clearTimeout(active.timer);
+          if (msg.error) active.reject(new Error(msg.error));
+          else active.resolve(msg);
+          pumpWorkerQueue();
         } catch {
           // ignore malformed line
         }
@@ -199,12 +242,13 @@ export function createServer(options = {}) {
     workerProc.on("exit", () => {
       workerProc = null;
       workerReady = false;
-      if (workerPending) {
-        const { reject, timer } = workerPending;
-        workerPending = null;
-        clearTimeout(timer);
-        reject(new Error("worker_exited"));
+      if (workerActive) {
+        const active = workerActive;
+        workerActive = null;
+        clearTimeout(active.timer);
+        active.reject(new Error("worker_exited"));
       }
+      pumpWorkerQueue();
     });
     return workerProc;
   }
@@ -216,25 +260,25 @@ export function createServer(options = {}) {
   function runMatcher(imagePath, lat, lon, accuracyM, gpsFilter = true, debug = false, minRadiusM = 100, adaptiveRadius = true) {
     if (usePersistentWorker && workerTimeoutMs >= 500) {
       return new Promise((resolve, reject) => {
-        const proc = ensureWorker();
-        const timer = setTimeout(() => {
-          workerPending = null;
-          reject(Object.assign(new Error("timeout"), { code: "TIMEOUT" }));
-        }, workerTimeoutMs);
-        workerPending = { resolve, reject, timer };
-        proc.stdin.write(JSON.stringify({
-          cmd: "localize",
-          image: imagePath,
-          manifest: manifestPath,
-          cache: cachePath,
-          lat,
-          lon,
-          accuracyM,
-          gpsFilter,
-          debug,
-          minRadiusM,
-          adaptiveRadius,
-        }) + "\n");
+        workerQueue.push({
+          id: crypto.randomUUID(),
+          resolve,
+          reject,
+          payload: {
+            cmd: "localize",
+            image: imagePath,
+            manifest: manifestPath,
+            cache: cachePath,
+            lat,
+            lon,
+            accuracyM,
+            gpsFilter,
+            debug,
+            minRadiusM,
+            adaptiveRadius,
+          },
+        });
+        pumpWorkerQueue();
       });
     }
     return new Promise((resolve, reject) => {
