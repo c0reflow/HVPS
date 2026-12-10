@@ -367,12 +367,16 @@ export function createServer(options = {}) {
         ) {
           return sendJson(res, 400, { status: "invalid_input" });
         }
+        const parsedTs = Date.parse(timestamp);
+        if (Number.isNaN(parsedTs)) {
+          return sendJson(res, 400, { status: "invalid_input" });
+        }
         share.position = {
           lat: Number(lat),
           lon: Number(lon),
           accuracyMeters: accuracyMeters === null ? null : Number(accuracyMeters),
           source,
-          timestamp,
+          timestamp: new Date(parsedTs).toISOString(),
         };
         res.writeHead(204);
         return res.end();
