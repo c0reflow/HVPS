@@ -28,6 +28,16 @@ def resize_gray(image_path: Path, max_dim: int = MAX_DIM) -> np.ndarray | None:
     return clahe.apply(img)
 
 
+def extract_sift(img: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Extract SIFT keypoints (N, 2) float32 and descriptors (N, 128) float32."""
+    sift = cv2.SIFT_create(nfeatures=ORB_FEATURES)
+    kps, des = sift.detectAndCompute(img, None)
+    if des is None or len(kps) == 0:
+        return np.empty((0, 2), dtype=np.float32), np.empty((0, 128), dtype=np.float32)
+    pts = np.array([kp.pt for kp in kps], dtype=np.float32)
+    return pts, des.astype(np.float32)
+
+
 def extract_orb(img: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """Extract ORB keypoints (N, 2) float32 and descriptors (N, 32) uint8."""
     orb = cv2.ORB_create(nfeatures=ORB_FEATURES)
@@ -64,7 +74,7 @@ def build_cache(manifest_path: Path, cache_path: Path) -> dict[str, Any]:
             img = resize_gray(img_path)
             if img is None:
                 continue
-            pts, des = extract_orb(img)
+            pts, des = extract_sift(img)
             if len(des) == 0:
                 continue
             key_prefix = f"{lm_id}__{idx}"

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import math
 from pathlib import Path
@@ -11,7 +12,8 @@ from typing import Any
 import cv2
 import numpy as np
 
-from importer import build_cache, extract_orb, resize_gray
+from geometric_verification import verify_homography
+from importer import build_cache, extract_sift, resize_gray
 
 MIN_GOOD_MATCHES = 10
 MIN_INLIERS = 20
@@ -29,27 +31,45 @@ def haversine_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     return 2 * r * math.atan2(math.sqrt(a), math.sqrt(1 - a))
 
 
+def compute_search_radius(
+    accuracy_m: float | None,
+    min_radius_m: float = 100.0,
+    adaptive: bool = True,
+) -> float:
+    """Compute initial search radius: R = max(min_radius_m, 2 * gpsAccuracy)."""
+    if not adaptive or accuracy_m is None:
+        return float(min_radius_m)
+    return max(float(min_radius_m), 2.0 * float(accuracy_m))
+
+
+def landmark_distance_m(lm: dict[str, Any], lat: float, lon: float) -> float:
+    """Haversine distance preferring camera coordinates when available."""
+    ref_lat = float(lm.get("cameraLat", lm["lat"]))
+    ref_lon = float(lm.get("cameraLon", lm["lon"]))
+    return haversine_m(lat, lon, ref_lat, ref_lon)
+
+
 def filter_candidates(
     landmarks: list[dict[str, Any]],
     lat: float | None,
     lon: float | None,
-    accuracy_m: float | None,
-) -> list[tuple[dict[str, Any], float]]:
-    """Filter and rank landmarks by GPS vicinity, returning (landmark, gps_score)."""
+    radius_m: float,
+) -> tuple[list[tuple[dict[str, Any], float, float]], list[dict[str, Any]]]:
+    """Filter and rank landmarks within radius_m + uncertaintyM."""
     if lat is None or lon is None:
-        return [(lm, 1.0) for lm in landmarks]
-    acc = accuracy_m if accuracy_m is not None else 50.0
+        return [(lm, 1.0, 0.0) for lm in landmarks], []
     scored: list[tuple[dict[str, Any], float, float]] = []
+    distances: list[dict[str, Any]] = []
     for lm in landmarks:
-        dist = haversine_m(lat, lon, float(lm["lat"]), float(lm["lon"]))
-        radius = max(200.0, acc * 3.0 + float(lm.get("uncertaintyM", 15.0)))
-        if dist <= radius:
-            gps_score = max(0.2, 1.0 - (dist / (radius * 1.25)))
+        dist = landmark_distance_m(lm, lat, lon)
+        unc = float(lm.get("uncertaintyM", 15.0))
+        distances.append({"landmarkId": lm["id"], "distanceM": round(dist, 1)})
+        if dist <= radius_m + unc:
+            gps_score = max(0.2, 1.0 - (dist / ((radius_m + unc) * 1.25)))
             scored.append((lm, gps_score, dist))
-    if not scored:
-        return [(lm, 0.5) for lm in landmarks]
     scored.sort(key=lambda item: item[2])
-    return [(lm, gps_score) for lm, gps_score, _ in scored]
+    distances.sort(key=lambda item: item["distanceM"])
+    return scored, distances
 
 
 def match_query(
@@ -59,6 +79,10 @@ def match_query(
     lat: float | None = None,
     lon: float | None = None,
     accuracy_m: float | None = None,
+    gps_filter: bool = True,
+    debug: bool = False,
+    min_radius_m: float = 100.0,
+    adaptive_radius: bool = True,
 ) -> dict[str, Any]:
     """Match a query JPEG against cached landmark ORB descriptors."""
     meta_path = cache_path.with_suffix(".meta.json")
@@ -69,74 +93,171 @@ def match_query(
     if img is None:
         return {"status": "invalid_input", "error": "Unreadable image"}
 
-    q_pts, q_des = extract_orb(img)
+    q_pts, q_des = extract_sift(img)
     if len(q_des) < MIN_GOOD_MATCHES:
+        if debug:
+            return {"status": "no_match", "diagnostics": {"queryKeypoints": int(len(q_des)), "candidateCount": 0, "rawMatches": 0, "goodMatches": 0, "inliers": 0, "inlierRatio": 0.0, "confidence": 0.0, "gpsFilteringEnabled": gps_filter, "rejectionReason": "insufficient_query_keypoints"}}
         return {"status": "no_match"}
 
     meta = json.loads(meta_path.read_text(encoding="utf-8"))
-    landmarks = filter_candidates(meta.get("landmarks", []), lat, lon, accuracy_m)
-    if not landmarks:
-        return {"status": "no_match"}
+    all_landmarks = meta.get("landmarks", [])
+    use_gps = gps_filter and lat is not None and lon is not None
+    initial_radius = compute_search_radius(accuracy_m, min_radius_m, adaptive_radius) if use_gps else 0.0
+    radii = sorted({initial_radius, max(initial_radius, 250.0), max(initial_radius, 500.0)}) if use_gps else [0.0]
 
-    bf = cv2.BFMatcher(cv2.NORM_HAMMING)
+    bf = cv2.BFMatcher(cv2.NORM_L2)
     best: dict[str, Any] | None = None
+    best_vis_data: dict[str, Any] | None = None
+    max_raw_matches = 0
+    max_good_matches = 0
+    max_inliers = 0
+    last_rejection = "no_candidate_refs"
+    evaluated_keys: set[str] = set()
+    expansion_history: list[dict[str, Any]] = []
+    candidate_distances: list[dict[str, Any]] = []
+    filtered_count = len(all_landmarks)
 
     with np.load(str(cache_path)) as cache:
-        for lm, gps_score in landmarks:
-            for key_prefix in lm.get("refKeys", []):
-                r_pts = cache[f"{key_prefix}__pts"]
-                r_des = cache[f"{key_prefix}__des"]
-                if len(r_des) < 2:
-                    continue
+        for step_idx, radius_m in enumerate(radii):
+            if use_gps:
+                candidates, candidate_distances = filter_candidates(all_landmarks, lat, lon, radius_m)
+                if step_idx == 0:
+                    filtered_count = len(candidates)
+                expansion_history.append({"radiusM": round(radius_m, 1), "candidates": len(candidates)})
+            else:
+                candidates = [(lm, 1.0, 0.0) for lm in all_landmarks]
 
-                knn = bf.knnMatch(q_des, r_des, k=2)
-                good = [m for pair in knn if len(pair) == 2 and pair[0].distance < RATIO_THRESH * pair[1].distance for m in [pair[0]]]
-                if len(good) < MIN_GOOD_MATCHES:
-                    continue
+            for lm, gps_score, dist_m in candidates:
+                for key_prefix in lm.get("refKeys", []):
+                    if key_prefix in evaluated_keys:
+                        continue
+                    evaluated_keys.add(key_prefix)
+                    r_pts = cache[f"{key_prefix}__pts"]
+                    r_des = cache[f"{key_prefix}__des"]
+                    if len(r_des) < 2:
+                        continue
 
-                src_pts = np.float32([q_pts[m.queryIdx] for m in good]).reshape(-1, 1, 2)
-                dst_pts = np.float32([r_pts[m.trainIdx] for m in good]).reshape(-1, 1, 2)
-                H, mask = cv2.findHomography(src_pts, dst_pts, cv2.RANSAC, RANSAC_REPROJ_THRESH)
-                if mask is None or H is None:
-                    continue
+                    knn = bf.knnMatch(q_des, r_des, k=2)
+                    max_raw_matches = max(max_raw_matches, len(knn))
+                    good = [m for pair in knn if len(pair) == 2 and pair[0].distance < RATIO_THRESH * pair[1].distance for m in [pair[0]]]
+                    max_good_matches = max(max_good_matches, len(good))
+                    if len(good) < MIN_GOOD_MATCHES:
+                        last_rejection = "insufficient_good_matches"
+                        continue
 
-                det = float(np.linalg.det(H[:2, :2]))
-                if det < 0.1 or det > 10.0:
-                    continue
+                    src_pts = np.float32([q_pts[m.queryIdx] for m in good]).reshape(-1, 1, 2)
+                    dst_pts = np.float32([r_pts[m.trainIdx] for m in good]).reshape(-1, 1, 2)
+                    geo = verify_homography(src_pts, dst_pts, img.shape[:2], len(good), RANSAC_REPROJ_THRESH, MIN_INLIERS)
+                    max_inliers = max(max_inliers, geo.inliers)
+                    if not geo.valid:
+                        last_rejection = geo.rejectionReason
+                        continue
 
-                inlier_mask = mask.ravel().astype(bool)
-                inliers = int(inlier_mask.sum())
-                if inliers < MIN_INLIERS:
-                    continue
+                    inliers = geo.inliers
+                    inlier_mask = geo.inlierMask
+                    inlier_ratio = geo.inlierRatio
+                    spatial_spread = geo.spatialCoverage
+                    confidence = min(1.0, 0.45 * min(inliers / 40.0, 1.0) + 0.25 * inlier_ratio + 0.15 * min(spatial_spread / 0.25, 1.0) + 0.15 * gps_score)
+                    if confidence < 0.35:
+                        last_rejection = "low_confidence"
+                        continue
 
-                inlier_pts = src_pts[inlier_mask].reshape(-1, 2)
-                span_x = float(inlier_pts[:, 0].max() - inlier_pts[:, 0].min()) / max(img.shape[1], 1)
-                span_y = float(inlier_pts[:, 1].max() - inlier_pts[:, 1].min()) / max(img.shape[0], 1)
-                spatial_spread = span_x * span_y
-                if spatial_spread < 0.02:
-                    continue
-
-                inlier_ratio = inliers / max(len(good), 1)
-                confidence = min(1.0, 0.45 * min(inliers / 40.0, 1.0) + 0.25 * inlier_ratio + 0.15 * min(spatial_spread / 0.25, 1.0) + 0.15 * gps_score)
-                if confidence < 0.35:
-                    continue
-
-                uncertainty = round(float(lm["uncertaintyM"]) * (1.0 + (1.0 - confidence) * 0.5), 1)
-                if best is None or confidence > best["_confidence"]:
-                    best = {
-                        "_confidence": confidence,
-                        "status": "ok",
-                        "source": "visual_vicinity",
-                        "landmarkId": lm["id"],
-                        "lat": lm["lat"],
-                        "lon": lm["lon"],
-                        "uncertaintyM": uncertainty,
-                        "inliers": inliers,
-                    }
+                    gps_conflict = use_gps and dist_m > (initial_radius + float(lm.get("uncertaintyM", 15.0)))
+                    uncertainty = round(float(lm["uncertaintyM"]) * (1.0 + (1.0 - confidence) * 0.5), 1)
+                    if best is None or confidence > best["_confidence"]:
+                        best = {
+                            "_confidence": confidence,
+                            "_gpsConflict": gps_conflict,
+                            "status": "ok",
+                            "source": "visual_vicinity",
+                            "landmarkId": lm["id"],
+                            "lat": lm["lat"],
+                            "lon": lm["lon"],
+                            "uncertaintyM": uncertainty,
+                            "inliers": inliers,
+                        }
+                        if debug:
+                            best_vis_data = {
+                                "landmarkId": lm["id"],
+                                "key_prefix": key_prefix,
+                                "good": good,
+                                "inlier_mask": inlier_mask,
+                                "q_pts": q_pts,
+                                "r_pts": r_pts,
+                                "confidence": round(confidence, 4),
+                                "inlierRatio": round(inlier_ratio, 4),
+                            }
+            if best is not None:
+                break
 
     if best is None:
+        if debug:
+            return {
+                "status": "no_match",
+                "diagnostics": {
+                    "queryKeypoints": int(len(q_des)),
+                    "candidateCount": filtered_count,
+                    "totalCandidates": len(all_landmarks),
+                    "rawMatches": max_raw_matches,
+                    "goodMatches": max_good_matches,
+                    "inliers": max_inliers,
+                    "inlierRatio": round(max_inliers / max(max_good_matches, 1), 4) if max_good_matches else 0.0,
+                    "confidence": 0.0,
+                    "gpsFilteringEnabled": use_gps,
+                    "minRadiusM": min_radius_m,
+                    "adaptiveRadius": adaptive_radius,
+                    "calculatedRadiusM": round(initial_radius, 1),
+                    "gpsAccuracyM": accuracy_m,
+                    "candidateDistances": candidate_distances,
+                    "expansionHistory": expansion_history,
+                    "decisionState": "NO_MATCH",
+                    "rejectionReason": last_rejection,
+                },
+            }
         return {"status": "no_match"}
+    gps_conflict = bool(best.pop("_gpsConflict", False))
     best.pop("_confidence", None)
+    if debug and best_vis_data is not None:
+        diag: dict[str, Any] = {
+            "queryKeypoints": int(len(q_des)),
+            "candidateCount": filtered_count,
+            "totalCandidates": len(all_landmarks),
+            "rawMatches": max_raw_matches,
+            "goodMatches": len(best_vis_data["good"]),
+            "inliers": int(best["inliers"]),
+            "inlierRatio": best_vis_data["inlierRatio"],
+            "confidence": best_vis_data["confidence"],
+            "gpsFilteringEnabled": use_gps,
+            "minRadiusM": min_radius_m,
+            "adaptiveRadius": adaptive_radius,
+            "calculatedRadiusM": round(initial_radius, 1),
+            "gpsAccuracyM": accuracy_m,
+            "candidateDistances": candidate_distances,
+            "expansionHistory": expansion_history,
+            "decisionState": "GPS_CONFLICT" if gps_conflict else "MATCHED",
+        }
+        # Render side-by-side match visualization if reference image is available
+        raw_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        lm_list = raw_manifest.get("landmarks", []) if isinstance(raw_manifest, dict) else raw_manifest
+        ref_rel = None
+        lm_idx_str = best_vis_data["key_prefix"].split("__")[-1]
+        for entry in lm_list:
+            if str(entry.get("id")) == best_vis_data["landmarkId"]:
+                refs = entry.get("referenceImages", [])
+                if int(lm_idx_str) < len(refs):
+                    ref_rel = refs[int(lm_idx_str)]
+                break
+        if ref_rel:
+            ref_img = resize_gray((manifest_path.parent / ref_rel).resolve())
+            if ref_img is not None:
+                kp_q = [cv2.KeyPoint(float(p[0]), float(p[1]), 1) for p in best_vis_data["q_pts"]]
+                kp_r = [cv2.KeyPoint(float(p[0]), float(p[1]), 1) for p in best_vis_data["r_pts"]]
+                inlier_matches = [m for m, keep in zip(best_vis_data["good"], best_vis_data["inlier_mask"]) if keep]
+                vis = cv2.drawMatches(img, kp_q, ref_img, kp_r, inlier_matches, None, flags=cv2.DrawMatchesFlags_NOT_DRAW_SINGLE_POINTS)
+                ok, buf = cv2.imencode(".jpg", vis, [cv2.IMWRITE_JPEG_QUALITY, 80])
+                if ok:
+                    diag["matchVisBase64"] = base64.b64encode(buf.tobytes()).decode("ascii")
+        best["diagnostics"] = diag
     return best
 
 
@@ -148,6 +269,10 @@ def main() -> None:
     parser.add_argument("--lat", type=float, default=None)
     parser.add_argument("--lon", type=float, default=None)
     parser.add_argument("--accuracy", type=float, default=None)
+    parser.add_argument("--no-gps-filter", action="store_true")
+    parser.add_argument("--min-radius", type=float, default=100.0)
+    parser.add_argument("--no-adaptive-radius", action="store_true")
+    parser.add_argument("--debug", action="store_true")
     args = parser.parse_args()
 
     result = match_query(
@@ -157,6 +282,10 @@ def main() -> None:
         lat=args.lat,
         lon=args.lon,
         accuracy_m=args.accuracy,
+        gps_filter=not args.no_gps_filter,
+        debug=args.debug,
+        min_radius_m=args.min_radius,
+        adaptive_radius=not args.no_adaptive_radius,
     )
     print(json.dumps(result))
 

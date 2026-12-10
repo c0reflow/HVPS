@@ -15,3 +15,6 @@ backend/data/private/
 
 backend/.venv/
 
+
+backend/vision/vendor/
+
