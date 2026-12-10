@@ -7,7 +7,7 @@ import test from 'node:test';
 
 test('pilot launcher starts with an empty survey and serves Android contracts', {timeout:30000}, async t => {
   const child=spawn(process.execPath,[fileURLToPath(new URL('../run-pilot.mjs',import.meta.url))],{
-    env:{...process.env,HOST:'127.0.0.1',PORT:'0',HVPS_MANIFEST:''},stdio:['ignore','pipe','pipe']});
+    env:{...process.env,HOST:'127.0.0.1',PORT:'0',HVPS_MANIFEST_PATH:fileURLToPath(new URL('./no-survey-for-startup-test.json',import.meta.url)),HVPS_PUBLIC_ORIGIN:''},stdio:['ignore','pipe','pipe']});
   const exit=once(child,'exit');
   t.after(async()=>{if(child.exitCode===null){child.kill();await exit;}});
   const line=await Promise.race([once(child.stdout,'data').then(([b])=>String(b)),exit.then(()=>{throw Error('Pilot exited before listening')})]);
