@@ -1,5 +1,5 @@
 import http from "node:http";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
@@ -118,6 +118,8 @@ export function createServer(options = {}) {
   const cachePath = options.cachePath ?? DEFAULT_CACHE;
   const pythonBin = options.pythonBin ?? DEFAULT_PYTHON;
   const matcherScript = path.join(BACKEND_ROOT, "vision", "matcher.py");
+  const workerScript = path.join(BACKEND_ROOT, "vision", "worker_server.py");
+  const usePersistentWorker = options.usePersistentWorker ?? true;
   const shareTtlMs = options.shareTtlMs ?? SHARE_TTL_MS;
   const workerTimeoutMs = options.workerTimeoutMs ?? WORKER_TIMEOUT_MS;
   const publicOrigin = (options.publicOrigin ?? process.env.HVPS_PUBLIC_ORIGIN ?? "").replace(/\/+$/, "");
@@ -160,7 +162,81 @@ export function createServer(options = {}) {
     return JSON.parse(text);
   }
 
+  let workerProc = null;
+  let workerReady = false;
+  let workerBuf = "";
+  let workerPending = null;
+
+  function ensureWorker() {
+    if (workerProc) return workerProc;
+    workerReady = false;
+    workerBuf = "";
+    workerProc = spawn(pythonBin, [workerScript], { stdio: ["pipe", "pipe", "pipe"] });
+    workerProc.stdout.on("data", (chunk) => {
+      workerBuf += chunk.toString("utf-8");
+      let nl;
+      while ((nl = workerBuf.indexOf("\n")) >= 0) {
+        const line = workerBuf.slice(0, nl).trim();
+        workerBuf = workerBuf.slice(nl + 1);
+        if (!line) continue;
+        try {
+          const msg = JSON.parse(line);
+          if (!workerReady && msg.ready) {
+            workerReady = true;
+            continue;
+          }
+          if (workerPending) {
+            const { resolve, timer } = workerPending;
+            workerPending = null;
+            clearTimeout(timer);
+            resolve(msg);
+          }
+        } catch {
+          // ignore malformed line
+        }
+      }
+    });
+    workerProc.on("exit", () => {
+      workerProc = null;
+      workerReady = false;
+      if (workerPending) {
+        const { reject, timer } = workerPending;
+        workerPending = null;
+        clearTimeout(timer);
+        reject(new Error("worker_exited"));
+      }
+    });
+    return workerProc;
+  }
+
+  if (usePersistentWorker && workerTimeoutMs >= 500) {
+    ensureWorker();
+  }
+
   function runMatcher(imagePath, lat, lon, accuracyM, gpsFilter = true, debug = false, minRadiusM = 100, adaptiveRadius = true) {
+    if (usePersistentWorker && workerTimeoutMs >= 500) {
+      return new Promise((resolve, reject) => {
+        const proc = ensureWorker();
+        const timer = setTimeout(() => {
+          workerPending = null;
+          reject(Object.assign(new Error("timeout"), { code: "TIMEOUT" }));
+        }, workerTimeoutMs);
+        workerPending = { resolve, reject, timer };
+        proc.stdin.write(JSON.stringify({
+          cmd: "localize",
+          image: imagePath,
+          manifest: manifestPath,
+          cache: cachePath,
+          lat,
+          lon,
+          accuracyM,
+          gpsFilter,
+          debug,
+          minRadiusM,
+          adaptiveRadius,
+        }) + "\n");
+      });
+    }
     return new Promise((resolve, reject) => {
       const args = [
         matcherScript,
@@ -435,6 +511,13 @@ export function createServer(options = {}) {
 
     res.writeHead(404);
     res.end();
+  });
+
+  server.on("close", () => {
+    if (workerProc) {
+      workerProc.kill();
+      workerProc = null;
+    }
   });
 
   return server;

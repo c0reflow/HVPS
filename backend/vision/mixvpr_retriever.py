@@ -20,7 +20,11 @@ def get_mixvpr() -> tuple[Any, str | None]:
     try:
         import torch  # type: ignore
 
-        _MIXVPR_MODEL = torch.hub.load("amaralibey/MixVPR", "get_model", trust_repo=True)
+        local_repo = Path(__file__).resolve().parent / "vendor" / "MixVPR"
+        if local_repo.exists():
+            _MIXVPR_MODEL = torch.hub.load(str(local_repo), "get_model", source="local")
+        else:
+            _MIXVPR_MODEL = torch.hub.load("amaralibey/MixVPR", "get_model", trust_repo=True)
         _MIXVPR_MODEL.eval()
         return _MIXVPR_MODEL, None
     except Exception as exc:  # pragma: no cover
