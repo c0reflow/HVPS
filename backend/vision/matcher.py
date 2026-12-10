@@ -150,6 +150,8 @@ def match_query(
     max_inliers = 0
     last_rejection = "no_candidate_refs"
     evaluated_keys: set[str] = set()
+    reference_scores: list[dict[str, Any]] = []
+    weak_candidate: dict[str, Any] | None = None
     expansion_history: list[dict[str, Any]] = []
     candidate_distances: list[dict[str, Any]] = []
     filtered_count = len(all_landmarks)
@@ -228,6 +230,27 @@ def match_query(
                         spatial_spread = float(xfeat_res["spatialCoverage"])
                     else:
                         last_rejection = (xfeat_res.get("rejectionReason") if xfeat_res else None) or (geo.rejectionReason if geo else "insufficient_good_matches")
+                        if debug:
+                            reference_scores.append({
+                                "landmarkId": lm["id"],
+                                "referenceId": key_prefix,
+                                "siftGoodMatches": len(good),
+                                "siftInliers": geo.inliers if geo else 0,
+                                "xfeatInliers": int(xfeat_res.get("inliers", 0)) if xfeat_res else 0,
+                                "rejectionReason": last_rejection,
+                            })
+                        x_inl = int(xfeat_res.get("inliers", 0)) if xfeat_res else 0
+                        if use_gps and dist_m <= active_radius and (x_inl >= 8 or len(good) >= 8):
+                            w_score = min(0.45, 0.20 * min(max(x_inl, len(good)) / 20.0, 1.0) + 0.25 * gps_score)
+                            if weak_candidate is None or w_score > weak_candidate["confidence"]:
+                                weak_candidate = {
+                                    "landmarkId": lm["id"],
+                                    "label": lm["label"],
+                                    "vicinity": {"lat": lm["lat"], "lon": lm["lon"]},
+                                    "uncertaintyM": round(float(lm.get("uncertaintyM", 15.0)) * 1.5, 1),
+                                    "confidence": round(w_score, 4),
+                                    "gpsScore": round(gps_score, 4),
+                                }
                         continue
                     visual_score = min(1.0, 0.50 * min(inliers / 40.0, 1.0) + 0.30 * inlier_ratio + 0.20 * min(spatial_spread / 0.25, 1.0))
                     confidence = (VISUAL_WEIGHT * visual_score + GPS_WEIGHT * gps_score) if use_gps else visual_score
@@ -290,6 +313,26 @@ def match_query(
                         algorithms_executed.append("mixvpr")
 
     if best is None:
+        if weak_candidate is not None:
+            out_unc: dict[str, Any] = {
+                "status": "no_match",
+                "decisionState": "UNCERTAIN",
+                "landmarkId": weak_candidate["landmarkId"],
+                "label": weak_candidate["label"],
+                "vicinity": weak_candidate["vicinity"],
+                "uncertaintyM": weak_candidate["uncertaintyM"],
+                "confidence": weak_candidate["confidence"],
+                "gpsScore": weak_candidate["gpsScore"],
+                "gpsConflict": False,
+                "searchRadiusM": round(active_radius, 1),
+                "candidateCount": filtered_count,
+                "algorithmsExecuted": algorithms_executed,
+                "modelAvailability": model_availability,
+                "rejectionReason": "weak_visual_with_gps_consistency",
+            }
+            if debug:
+                out_unc["diagnostics"] = {"referenceScores": reference_scores, "decisionState": "UNCERTAIN"}
+            return out_unc
         out_no: dict[str, Any] = {
             "status": "no_match",
             "decisionState": "NO_MATCH",
@@ -319,6 +362,7 @@ def match_query(
                 "expansionHistory": expansion_history,
                 "decisionState": "NO_MATCH",
                 "rejectionReason": last_rejection,
+                "referenceScores": reference_scores,
             }
         return out_no
     gps_conflict = bool(best.pop("_gpsConflict", False))
