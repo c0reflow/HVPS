@@ -265,6 +265,17 @@ def match_query(
             if best is not None:
                 break
 
+        # Bounded global MixVPR retrieval fallback if regional matching failed
+        if best is None and use_gps:
+            mixvpr_model, _ = get_mixvpr()
+            model_availability["mixvpr"] = mixvpr_model is not None
+            if mixvpr_model is not None:
+                q_bgr = cv2.imread(str(query_path))
+                if q_bgr is not None:
+                    mv = retrieve_top_k(q_bgr, manifest_path, cache_path, top_k=3)
+                    if mv.get("available") and "mixvpr" not in algorithms_executed:
+                        algorithms_executed.append("mixvpr")
+
     if best is None:
         out_no: dict[str, Any] = {
             "status": "no_match",

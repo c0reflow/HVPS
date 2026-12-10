@@ -14,6 +14,7 @@ import cv2
 from compare_methods import run_method
 from importer import load_manifest, resize_gray
 from matcher import MIN_INLIERS, match_query
+from mixvpr_retriever import get_mixvpr
 from xfeat_matcher import get_xfeat, match_xfeat
 
 
@@ -21,6 +22,7 @@ def main() -> None:
     t_init = time.perf_counter()
     with contextlib.redirect_stdout(sys.stderr):
         get_xfeat()
+        get_mixvpr()
     init_ms = round((time.perf_counter() - t_init) * 1000.0, 2)
     sys.stdout.write(json.dumps({"ready": True, "initMs": init_ms}) + "\n")
     sys.stdout.flush()

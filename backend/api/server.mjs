@@ -456,6 +456,38 @@ export function createServer(options = {}) {
       });
     }
 
+    if (req.method === "GET" && pathname === "/v1/offline-package") {
+      const west = Number(url.searchParams.get("west") ?? -180);
+      const south = Number(url.searchParams.get("south") ?? -90);
+      const east = Number(url.searchParams.get("east") ?? 180);
+      const north = Number(url.searchParams.get("north") ?? 90);
+      if (![west, south, east, north].every(Number.isFinite)) {
+        return sendJson(res, 400, { status: "invalid_input" });
+      }
+      const datasetDir = path.dirname(manifestPath);
+      const selected = landmarks.filter((lm) => {
+        const la = Number(lm.lat), lo = Number(lm.lon);
+        return la >= south && la <= north && lo >= west && lo <= east;
+      }).map((lm) => ({
+        id: lm.id,
+        label: lm.label ?? lm.id,
+        lat: lm.lat,
+        lon: lm.lon,
+        cameraLat: lm.cameraLat ?? null,
+        cameraLon: lm.cameraLon ?? null,
+        uncertaintyM: lm.uncertaintyM ?? 15,
+        referenceImages: lm.referenceImages ?? [],
+        referenceHashes: lm.referenceHashes ?? [],
+      }));
+      return sendJson(res, 200, {
+        version: "1.0",
+        generatedAt: new Date().toISOString(),
+        bounds: { west, south, east, north },
+        descriptorFormat: "orb_hamming_256",
+        landmarks: selected,
+      });
+    }
+
     if (req.method === "POST" && pathname === "/v1/shares") {
       const id = crypto.randomUUID();
       const writeToken = crypto.randomBytes(24).toString("hex");
