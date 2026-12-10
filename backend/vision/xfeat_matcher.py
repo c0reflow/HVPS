@@ -49,7 +49,7 @@ def match_xfeat(q_img: np.ndarray, r_img: np.ndarray, min_inliers: int = 12) -> 
 
     src_pts = q_out["keypoints"][idx0].cpu().numpy().reshape(-1, 1, 2).astype(np.float32)
     dst_pts = r_out["keypoints"][idx1].cpu().numpy().reshape(-1, 1, 2).astype(np.float32)
-    geo = verify_homography(src_pts, dst_pts, q_img.shape[:2], len(idx0), min_inliers=min_inliers)
+    geo = verify_homography(src_pts, dst_pts, q_img.shape[:2], len(idx0), min_inliers=min_inliers, ref_shape=r_img.shape[:2])
     return {
         "available": True,
         "goodMatches": int(len(idx0)),
@@ -57,7 +57,9 @@ def match_xfeat(q_img: np.ndarray, r_img: np.ndarray, min_inliers: int = 12) -> 
         "inlierRatio": round(geo.inlierRatio, 4),
         "meanReprojErrorPx": round(geo.meanReprojErrorPx, 3),
         "spatialCoverage": round(geo.spatialCoverage, 4),
+        "refSpatialCoverage": round(geo.refSpatialCoverage, 4),
         "boundaryValid": geo.boundaryValid,
+        "homography": [[round(float(v), 5) for v in row] for row in geo.homography] if geo.homography is not None else None,
         "valid": geo.valid,
         "rejectionReason": geo.rejectionReason,
     }

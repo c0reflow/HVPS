@@ -16,6 +16,7 @@ class GeoResult:
     inlierRatio: float
     meanReprojErrorPx: float
     spatialCoverage: float
+    refSpatialCoverage: float
     boundaryValid: bool
     rejectionReason: str
     homography: np.ndarray | None
@@ -47,17 +48,18 @@ def verify_homography(
     good_count: int,
     reproj_thresh: float = 5.0,
     min_inliers: int = 12,
+    ref_shape: tuple[int, int] | None = None,
 ) -> GeoResult:
-    """Verify planar correspondence using RANSAC, reprojection error, coverage, and corner convexity."""
+    """Verify planar correspondence using RANSAC, reprojection error, query+ref coverage, and corner convexity."""
     H, mask = cv2.findHomography(src_pts, dst_pts, cv2.RANSAC, reproj_thresh)
     if H is None or mask is None:
-        return GeoResult(False, 0, 0.0, 0.0, 0.0, False, "homography_failed", None, None)
+        return GeoResult(False, 0, 0.0, 0.0, 0.0, 0.0, False, "homography_failed", None, None)
 
     inlier_mask = mask.ravel().astype(bool)
     inliers = int(inlier_mask.sum())
     inlier_ratio = inliers / max(good_count, 1)
     if inliers < min_inliers:
-        return GeoResult(False, inliers, inlier_ratio, 0.0, 0.0, False, "insufficient_inliers", H, inlier_mask)
+        return GeoResult(False, inliers, inlier_ratio, 0.0, 0.0, 0.0, False, "insufficient_inliers", H, inlier_mask)
 
     inlier_src = src_pts[inlier_mask]
     inlier_dst = dst_pts[inlier_mask]
@@ -69,14 +71,21 @@ def verify_homography(
     span_x = float(pts_2d[:, 0].max() - pts_2d[:, 0].min()) / max(img_shape[1], 1)
     span_y = float(pts_2d[:, 1].max() - pts_2d[:, 1].min()) / max(img_shape[0], 1)
     spatial_cov = span_x * span_y
-    if spatial_cov < 0.02:
-        return GeoResult(False, inliers, inlier_ratio, mean_err, spatial_cov, False, "low_spatial_spread", H, inlier_mask)
+
+    r_h, r_w = (ref_shape[:2] if ref_shape is not None else img_shape[:2])
+    dst_2d = inlier_dst.reshape(-1, 2)
+    r_span_x = float(dst_2d[:, 0].max() - dst_2d[:, 0].min()) / max(r_w, 1)
+    r_span_y = float(dst_2d[:, 1].max() - dst_2d[:, 1].min()) / max(r_h, 1)
+    ref_cov = r_span_x * r_span_y
+
+    if spatial_cov < 0.04 or ref_cov < 0.04:
+        return GeoResult(False, inliers, inlier_ratio, mean_err, spatial_cov, ref_cov, False, "low_spatial_spread", H, inlier_mask)
 
     h_img, w_img = img_shape[:2]
     corners = np.float32([[0, 0], [w_img, 0], [w_img, h_img], [0, h_img]]).reshape(-1, 1, 2)
     proj_corners = cv2.perspectiveTransform(corners, H).reshape(4, 2)
     boundary_valid = _is_convex_quad(proj_corners)
     if not boundary_valid:
-        return GeoResult(False, inliers, inlier_ratio, mean_err, spatial_cov, False, "invalid_projected_boundary", H, inlier_mask)
+        return GeoResult(False, inliers, inlier_ratio, mean_err, spatial_cov, ref_cov, False, "invalid_projected_boundary", H, inlier_mask)
 
-    return GeoResult(True, inliers, inlier_ratio, mean_err, spatial_cov, True, "accepted", H, inlier_mask)
+    return GeoResult(True, inliers, inlier_ratio, mean_err, spatial_cov, ref_cov, True, "accepted", H, inlier_mask)

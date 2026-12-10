@@ -12,6 +12,7 @@ from typing import Any
 import cv2
 import numpy as np
 
+from geometric_verification import verify_homography
 from importer import load_manifest, resize_gray
 from matcher import MIN_GOOD_MATCHES, MIN_INLIERS, RANSAC_REPROJ_THRESH, RATIO_THRESH
 from xfeat_matcher import match_xfeat
@@ -77,9 +78,9 @@ def run_method(
 
     src_pts = np.float32([kp_q[m.queryIdx].pt for m in good]).reshape(-1, 1, 2)
     dst_pts = np.float32([kp_r[m.trainIdx].pt for m in good]).reshape(-1, 1, 2)
-    H, mask = cv2.findHomography(src_pts, dst_pts, cv2.RANSAC, RANSAC_REPROJ_THRESH)
+    geo = verify_homography(src_pts, dst_pts, q_img.shape[:2], len(good), RANSAC_REPROJ_THRESH, MIN_INLIERS, ref_shape=ref_img.shape[:2])
 
-    if H is None or mask is None:
+    if geo.homography is None or geo.inlierMask is None:
         return {
             "method": name,
             "landmarkId": landmark_id,
@@ -89,25 +90,13 @@ def run_method(
             "ransacInliers": 0,
             "inlierRatio": 0.0,
             "homography": None,
-            "homographyValidation": {"det2x2": None, "validDetRange": False},
-            "rejectionReason": "homography_failed",
+            "homographyValidation": {"boundaryValid": False, "meanReprojErrorPx": 0.0, "spatialCoverage": 0.0, "refSpatialCoverage": 0.0},
+            "rejectionReason": geo.rejectionReason,
             "latencyMs": round((time.perf_counter() - t0) * 1000.0, 2),
             "matchVisBase64": None,
         }
 
-    inlier_mask = mask.ravel().astype(bool)
-    inliers = int(inlier_mask.sum())
-    inlier_ratio = round(inliers / max(len(good), 1), 4)
-    det2x2 = round(float(np.linalg.det(H[:2, :2])), 4)
-    valid_det = 0.1 <= det2x2 <= 10.0
-
-    rejection = "accepted"
-    if not valid_det:
-        rejection = "degenerate_homography"
-    elif inliers < MIN_INLIERS:
-        rejection = "insufficient_inliers"
-
-    inlier_matches = [m for m, keep in zip(good, inlier_mask) if keep]
+    inlier_matches = [m for m, keep in zip(good, geo.inlierMask) if keep]
     vis_matches = inlier_matches if inlier_matches else good[:30]
     vis = cv2.drawMatches(q_img, kp_q, ref_img, kp_r, vis_matches, None, flags=cv2.DrawMatchesFlags_NOT_DRAW_SINGLE_POINTS)
     ok, buf = cv2.imencode(".jpg", vis, [cv2.IMWRITE_JPEG_QUALITY, 80])
@@ -119,11 +108,16 @@ def run_method(
         "queryKeypoints": q_count,
         "refKeypoints": r_count,
         "goodMatches": len(good),
-        "ransacInliers": inliers,
-        "inlierRatio": inlier_ratio,
-        "homography": [[round(float(v), 5) for v in row] for row in H],
-        "homographyValidation": {"det2x2": det2x2, "validDetRange": valid_det},
-        "rejectionReason": rejection,
+        "ransacInliers": geo.inliers,
+        "inlierRatio": round(geo.inlierRatio, 4),
+        "homography": [[round(float(v), 5) for v in row] for row in geo.homography],
+        "homographyValidation": {
+            "boundaryValid": geo.boundaryValid,
+            "meanReprojErrorPx": round(geo.meanReprojErrorPx, 3),
+            "spatialCoverage": round(geo.spatialCoverage, 4),
+            "refSpatialCoverage": round(geo.refSpatialCoverage, 4),
+        },
+        "rejectionReason": geo.rejectionReason,
         "latencyMs": round((time.perf_counter() - t0) * 1000.0, 2),
         "matchVisBase64": vis_b64,
     }
@@ -200,8 +194,13 @@ def main() -> None:
                 "goodMatches": xf.get("goodMatches", 0),
                 "ransacInliers": xf.get("inliers", 0),
                 "inlierRatio": xf.get("inlierRatio", 0.0),
-                "homography": None,
-                "homographyValidation": {"det2x2": None, "validDetRange": xf.get("boundaryValid", False)},
+                "homography": xf.get("homography"),
+                "homographyValidation": {
+                    "boundaryValid": xf.get("boundaryValid", False),
+                    "meanReprojErrorPx": xf.get("meanReprojErrorPx", 0.0),
+                    "spatialCoverage": xf.get("spatialCoverage", 0.0),
+                    "refSpatialCoverage": xf.get("refSpatialCoverage", 0.0),
+                },
                 "rejectionReason": xf.get("rejectionReason", "unknown"),
                 "latencyMs": ms,
                 "matchVisBase64": None,

@@ -278,8 +278,9 @@ export function renderQaHtml() {
           " | <strong>RANSAC Inliers:</strong> " + r.ransacInliers +
           " | <strong>Inlier Ratio:</strong> " + r.inlierRatio +
           " | <strong>Latency:</strong> " + r.latencyMs + " ms</div>" +
-          "<div><strong>Homography det(2x2):</strong> " + (r.homographyValidation?.det2x2 ?? "—") +
-          " (valid: " + (r.homographyValidation?.validDetRange ?? false) + ")" +
+          "<div><strong>Boundary Valid:</strong> " + (r.homographyValidation?.boundaryValid ?? false) +
+          " | <strong>Reproj Err:</strong> " + (r.homographyValidation?.meanReprojErrorPx ?? "—") + " px" +
+          " | <strong>Coverage (Q/R):</strong> " + (r.homographyValidation?.spatialCoverage ?? "—") + " / " + (r.homographyValidation?.refSpatialCoverage ?? "—") +
           " | <strong>Status/Rejection:</strong> " + r.rejectionReason + "</div>" +
           (r.matchVisBase64 ? "<img style='max-width:100%;margin-top:0.5rem;border-radius:4px;' src='data:image/jpeg;base64," + r.matchVisBase64 + "'>" : "") +
           "<pre style='margin-top:0.5rem;'>H:\\n" + hStr + "</pre>" +
