@@ -24,7 +24,7 @@ for line in sys.stdin:
         sys.stderr.flush()
     if radius == 666:
         print(json.dumps({"workerReqId": "wrong-id", "status": "ok", "landmarkId": "WRONG"}), flush=True)
-    print(json.dumps({"workerReqId": req["workerReqId"], "status": "ok", "decisionState": "MATCHED", "source": "visual_vicinity", "landmarkId": str(radius), "lat": req.get("lat"), "lon": req.get("lon"), "uncertaintyM": req.get("accuracyM"), "adaptiveSeen": req.get("adaptiveRadius"), "gpsSeen": req.get("gpsFilter")}), flush=True)
+    print(json.dumps({"workerReqId": req["workerReqId"], "workerPid": os.getpid(), "status": "ok", "decisionState": "MATCHED", "source": "visual_vicinity", "landmarkId": str(radius), "lat": req.get("lat"), "lon": req.get("lon"), "uncertaintyM": req.get("accuracyM"), "adaptiveSeen": req.get("adaptiveRadius"), "gpsSeen": req.get("gpsFilter")}), flush=True)
 `;
 
 async function fixture(t) {
@@ -40,12 +40,12 @@ async function fixture(t) {
         await new Promise(resolve => server.close(resolve));
         await fs.rm(dir, { recursive: true, force: true });
     });
-    return async (id, radius, extra = {}) => {
+    return async (id, radius, extra = {}, signal = undefined) => {
         const form = new FormData();
         form.set('requestId', id);
         form.set('image', new Blob([image], { type: 'image/jpeg' }), 'capture.jpg');
         for (const [key, value] of Object.entries({ minRadiusM: radius, lat: 23.73, lon: 90.42, accuracyM: 25, adaptiveRadius: false, gpsFilter: false, ...extra })) form.set(key, String(value));
-        const response = await fetch('http://127.0.0.1:' + server.address().port + '/v1/localize', { method: 'POST', body: form });
+        const response = await fetch('http://127.0.0.1:' + server.address().port + '/v1/localize', { method: 'POST', body: form, signal });
         return { status: response.status, body: await response.json() };
     };
 }
@@ -57,6 +57,7 @@ test('worker concurrency correlates payloads and forwards request parameters', {
     assert.equal(first.body.landmarkId, '101'); assert.equal(second.body.landmarkId, '202');
     assert.equal(first.body.adaptiveSeen, false); assert.equal(first.body.gpsSeen, false);
     assert.equal(first.body.uncertaintyM, 25);
+    assert.equal(first.body.workerPid, second.body.workerPid, 'worker is reused across requests');
 });
 
 test('queued request survives predecessor timeout and old process exit', { timeout: 12000 }, async t => {
@@ -90,4 +91,16 @@ test('worker diagnostic stderr cannot block request progress', { timeout: 12000 
     const result = await request('stderr', 777);
     assert.equal(result.status, 200, JSON.stringify(result));
     assert.equal(result.body.landmarkId, '777');
+});
+
+test('client cancellation cannot corrupt the next queued result', { timeout: 12000 }, async t => {
+    const request = await fixture(t);
+    const controller = new AbortController();
+    const cancelled = request('cancelled', 999, {}, controller.signal).catch(error => error);
+    await new Promise(resolve => setTimeout(resolve, 100));
+    controller.abort();
+    assert.ok((await cancelled) instanceof Error);
+    const result = await request('after-cancellation', 404);
+    assert.equal(result.status, 200, JSON.stringify(result));
+    assert.equal(result.body.landmarkId, '404');
 });

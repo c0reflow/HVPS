@@ -21,3 +21,23 @@ Native CameraX, MapLibre Native and OpenCV remain blocked by artifact availabili
 Run the normal Gradle wrapper without --offline from frontend + app, using the existing JDK 17 and Android SDK. First verify repository DNS and HTTPS access from the same execution context. Restore the pinned Kotlin runtime/compiler artifacts before introducing native dependencies. Keep the existing APK and fallback script during dependency verification.
 
 System DNS/network changes require owner approval and were not attempted. A network-enabled execution context or restored dependency artifacts are required to advance the native libraries.
+
+## Exact manual commands
+
+Run these in a normal PowerShell terminal on this computer with Internet access. The managed executor currently denies DNS access and its permission profile does not allow a network elevation request. These commands use the existing JDK, SDK and Gradle wrapper. They add downloaded artifacts to the normal Gradle cache without removing any existing artifact or changing system networking.
+
+```powershell
+Set-Location 'C:\Users\m0ini\Documents\Codex\2026-12-10\hvps-phase-0-rapid-environment-initialization-3\hvps-codex'
+$env:JAVA_HOME='C:\Program Files\Microsoft\jdk-17.0.20.101-hotspot'
+$env:ANDROID_HOME='C:\Android\Sdk'
+Resolve-DnsName repo.maven.apache.org
+Resolve-DnsName dl.google.com
+Invoke-WebRequest 'https://repo.maven.apache.org/maven2/' -Method Head
+& '.\frontend + app\gradlew.bat' -p '.\dependency-recovery' --no-daemon resolveRecovery
+if ($LASTEXITCODE) { throw 'Dependency recovery failed. Preserve the output for diagnosis.' }
+& '.\frontend + app\gradlew.bat' -p '.\frontend + app' --no-daemon '-Pandroid.aapt2FromMavenOverride=C:\Android\Sdk\build-tools\36.0.0\aapt2.exe' :app:assembleDebug
+```
+
+If Gradle reports ambiguous native variants or an unavailable artifact, preserve that error for targeted correction. The resolver configuration passed an offline `tasks --all` check in 34 seconds. Artifact resolution has not been executed successfully in the restricted environment. The resolver stages native dependencies for subsequent integration. The Android application continues to use its tested fallback until native libraries can be compiled and tested.
+
+Do not add `--offline` to the recovery invocation. If this unrestricted terminal also cannot resolve the repositories, investigate host DNS with the owner before changing DNS, VPN, proxy or firewall settings. The existing `build-offline.ps1` and both previous APK files remain available.

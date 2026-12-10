@@ -1,0 +1,29 @@
+configurations {
+    recovery {
+        canBeConsumed = false
+        canBeResolved = true
+        attributes {
+            attribute(Usage.USAGE_ATTRIBUTE, objects.named(Usage, Usage.JAVA_RUNTIME))
+            attribute(Category.CATEGORY_ATTRIBUTE, objects.named(Category, Category.LIBRARY))
+        }
+    }
+}
+
+dependencies {
+    recovery 'org.jetbrains.kotlin:kotlin-stdlib:2.2.21'
+    recovery 'org.jetbrains.kotlin:kotlin-compiler-embeddable:2.2.21'
+    recovery 'org.jetbrains.kotlin:kotlin-build-tools-impl:2.2.21'
+    recovery 'org.jetbrains:annotations:13.0'
+    recovery 'org.json:json:20231013'
+    recovery 'androidx.camera:camera-camera2:1.4.2'
+    recovery 'androidx.camera:camera-lifecycle:1.4.2'
+    recovery 'androidx.camera:camera-view:1.4.2'
+    recovery 'org.maplibre.gl:android-sdk:11.11.0'
+    recovery 'org.opencv:opencv:4.10.0'
+}
+
+tasks.register('resolveRecovery') {
+    doLast {
+        configurations.recovery.resolve().each { println it.name }
+    }
+}
