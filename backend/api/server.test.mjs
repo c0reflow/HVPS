@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -202,4 +203,55 @@ test("Empty dataset startup returns no_match, unknown, and respects publicOrigin
 
   const share = await (await fetch(`${baseUrl}/v1/shares`, { method: "POST" })).json();
   assert.equal(share.viewerUrl, `http://192.168.1.50:8080/v1/view/${share.viewerToken}`);
+});
+
+test("Admin API: upload, duplicate detection, edit, export, delete", async (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "hvps-admin-test-"));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+
+  const { baseUrl, close } = await startTestServer({
+    manifestPath: path.join(tmpDir, "manifest.json"),
+    cachePath: path.join(tmpDir, "descriptors_cache.npz"),
+  });
+  t.after(close);
+
+  const htmlRes = await fetch(`${baseUrl}/admin`);
+  assert.equal(htmlRes.status, 200);
+  assert.match(await htmlRes.text(), /HVPS Reference Dataset Admin/);
+
+  const imgBytes = fs.readFileSync(path.join(FIXTURES, "references", "l01.jpg"));
+  const form = new FormData();
+  form.set("id", "T01");
+  form.set("label", "Test Landmark");
+  form.set("lat", "23.7301");
+  form.set("lon", "90.4201");
+  form.set("uncertaintyM", "12");
+  form.set("image", new Blob([imgBytes], { type: "image/jpeg" }), "l01.jpg");
+
+  const createRes = await fetch(`${baseUrl}/admin/api/landmarks`, { method: "POST", body: form });
+  assert.equal(createRes.status, 201);
+
+  const dupForm = new FormData();
+  dupForm.set("id", "T02");
+  dupForm.set("label", "Duplicate");
+  dupForm.set("lat", "23.7302");
+  dupForm.set("lon", "90.4202");
+  dupForm.set("image", new Blob([imgBytes], { type: "image/jpeg" }), "l01.jpg");
+  const dupRes = await fetch(`${baseUrl}/admin/api/landmarks`, { method: "POST", body: dupForm });
+  assert.equal(dupRes.status, 409);
+
+  const editRes = await fetch(`${baseUrl}/admin/api/landmarks/T01`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ label: "Updated Landmark" }),
+  });
+  assert.equal(editRes.status, 200);
+
+  const exportRes = await fetch(`${baseUrl}/admin/api/export`);
+  assert.equal(exportRes.status, 200);
+  const exported = await exportRes.json();
+  assert.equal(exported.landmarks[0].label, "Updated Landmark");
+
+  const delRes = await fetch(`${baseUrl}/admin/api/landmarks/T01`, { method: "DELETE" });
+  assert.equal(delRes.status, 204);
 });
